@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="workflow">
+<p class="wf-step">Step 3 of 3 · Results</p>
+<h1>Import complete</h1>
+<div class="wf-grid wf-results">
+  {% for label, names in [('Created', created), ('Updated', updated), ('Skipped', skipped), ('Retired', retired)] %}
+  <section class="card">
+    <h2>{{ label }} ({{ names|length }})</h2>
+    {% if names %}<ul>{% for n in names %}<li>{{ n }}</li>{% endfor %}</ul>{% else %}<p class="hint">None</p>{% endif %}
+  </section>
+  {% endfor %}
+</div>
+<p class="button-row"><a class="btn btn-primary" href="/entries">View entries</a> <a class="btn btn-secondary" href="/import">Import more</a></p>
+</div>
+{% endblock %}

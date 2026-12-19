@@ -1,0 +1,12 @@
+# Files deliberately excluded from the release candidate.
+# Entries are repository-relative paths; a trailing / excludes a directory,
+# and a trailing * excludes a path prefix.
+.serena/
+.gitea/
+AGENTS.md
+CLAUDE.md
+HANDOFF.md
+SPEC.md
+docs/acceptance-*
+docs/handoff-*
+docs/mockups/

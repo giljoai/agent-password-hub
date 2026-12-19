@@ -1,0 +1,37 @@
+# The image copies only pyproject.toml, README.md, LICENSE,
+# packaging/ and src/. Everything else in a checkout is excluded from the
+# build context so no unlisted file, cache, key material or release
+# artifact can enter a build even by accident.
+.git
+.gitignore
+.env
+.venv
+.opencode
+opencode.json
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.coverage
+**/__pycache__
+dist
+build
+*.egg-info
+*.db
+*.db.keyring.json
+*.key
+*.pem
+*.tar.gz
+*.whl
+SHA256SUMS*
+AGENTS.md
+CLAUDE.md
+HANDOFF.md
+SPEC.md
+INSTALL_WITH_AI.md
+docker-compose.yml
+compose.test.yml
+docs
+tests
+scripts
+.github
+.gitea

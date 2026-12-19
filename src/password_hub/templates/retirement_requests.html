@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="workflow">
+<div class="page-head">
+  <div>
+    <h1 id="retirement-heading">Retirement review</h1>
+    <p class="page-intro">Agents with the <code>request_retirement</code> permission can ask you to retire an entry. The entry stays active until you approve. Each request shows who asked and which entry it targets.</p>
+  </div>
+  <nav class="wf-links" aria-label="Retirement review filters">
+    <a href="/retirement-requests" {% if not status_filter %}aria-current="page"{% endif %}>All ({{ counts.pending + counts.approved + counts.rejected }})</a>
+    <a href="/retirement-requests?status=pending" {% if status_filter == 'pending' %}aria-current="page"{% endif %}>Pending ({{ counts.pending }})</a>
+    <a href="/retirement-requests?status=approved" {% if status_filter == 'approved' %}aria-current="page"{% endif %}>Approved ({{ counts.approved }})</a>
+    <a href="/retirement-requests?status=rejected" {% if status_filter == 'rejected' %}aria-current="page"{% endif %}>Rejected ({{ counts.rejected }})</a>
+  </nav>
+</div>
+{% if error %}<div class="alert alert-error" role="alert" id="retirement-conflict"><span class="mdi mdi-alert-circle-outline" aria-hidden="true"></span> <span>{{ error }}</span></div>{% endif %}
+{% if conflict_request %}
+<section class="card conflict-card" aria-labelledby="conflict-title">
+  <h2 id="conflict-title"><span class="mdi mdi-clock-alert" aria-hidden="true"></span> Stale request conflict</h2>
+  <p>Approving <strong>{{ conflict_request.entry_name }}</strong> was refused and <strong>nothing was changed</strong>: the entry is still active and the request is still pending. This request needs your decision.</p>
+  {% if conflict_request.stale_reason %}<p class="hint">{{ conflict_request.stale_reason }}</p>{% endif %}
+  <dl class="meta-grid">
+    <dt>Entry</dt><dd>{{ conflict_request.entry_name }} <span class="badge">revision {{ conflict_request.entry_revision }}</span></dd>
+    <dt>Requested by</dt><dd>{{ conflict_request.token_name }}</dd>
+    <dt>Reason</dt><dd>{{ conflict_request.reason or '—' }}</dd>
+  </dl>
+  <div class="button-row">
+    <form method="post" action="/retirement-requests/{{ conflict_request.id }}/reject" class="form-stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="status" value="{{ status_filter }}">
+      <label for="conflict-note">Note to the agent (optional)</label>
+      <input id="conflict-note" name="note" type="text" placeholder="For example: entry changed, please request again">
+      <button type="submit" class="btn btn-danger">Reject this request</button>
+    </form>
+    <a class="btn btn-secondary" href="/entries/{{ conflict_request.entry_id }}">Open the entry</a>
+    <a class="btn btn-secondary" href="/retirement-requests{% if status_filter %}?status={{ status_filter }}{% endif %}">Back to the queue</a>
+  </div>
+</section>
+{% endif %}
+{% if requests %}
+<div class="wf-queue" id="retirement-queue">
+  {% for r in requests %}
+  <article class="card request-card{% if r.status == 'pending' and r.stale %} request-stale{% endif %}{% if conflict_request and conflict_request.id == r.id %} request-conflict{% endif %}" id="request-{{ r.id }}" data-request-id="{{ r.id }}" data-request-status="{{ r.status }}" data-stale="{{ 'true' if r.stale else 'false' }}" aria-label="Retirement request for {{ r.entry_name }}">
+    <header class="request-head">
+      <h2><span class="mdi {{ 'mdi-archive-outline' if r.status == 'approved' else 'mdi-playlist-check' }}" aria-hidden="true"></span> {{ r.entry_name }}</h2>
+      <span class="badge request-status status-{{ r.status }}">{{ r.status }}</span>
+      {% if r.status == 'pending' and r.stale %}<span class="badge badge-warning"><span class="mdi mdi-clock-alert" aria-hidden="true"></span> stale</span>{% endif %}
+    </header>
+    <dl class="meta-grid">
+      <dt>Requested by</dt><dd><strong>{{ r.token_name }}</strong>{% if r.source_ip %} <span class="hint">from {{ r.source_ip }}</span>{% endif %}</dd>
+      <dt>Target entry</dt><dd><a href="/entries/{{ r.entry_id }}">{{ r.entry_name }}</a> <span class="badge">revision {{ r.entry_revision }}</span></dd>
+      <dt>Requested</dt><dd>{{ r.created_at|localtime }}</dd>
+      <dt>Agent's reason</dt><dd>{% if r.reason %}{{ r.reason }}{% else %}<span class="hint">No reason given</span>{% endif %}</dd>
+      {% if r.status != 'pending' %}
+      <dt>Decided</dt><dd>{{ r.decided_at|localtime }} by {{ r.decided_by or 'owner' }}</dd>
+      <dt>Note</dt><dd>{{ r.decision_note or '—' }}</dd>
+      {% endif %}
+    </dl>
+    {% if r.status == 'pending' %}
+      {% if r.stale %}
+      <div class="alert alert-warning" role="status"><span class="mdi mdi-clock-alert" aria-hidden="true"></span> <span><strong>Stale request.</strong> {{ r.stale_reason }} Approval will be refused; rejecting always works.</span></div>
+      {% else %}
+      <p class="hint">Approving retires <strong>{{ r.entry_name }}</strong> for agents. You can reactivate it later from the entry page.</p>
+      {% endif %}
+      <div class="request-actions">
+        <form method="post" action="/retirement-requests/{{ r.id }}/approve" class="form-stack request-form" data-confirm="Approve retirement? {{ r.entry_name }} will be retired for agents.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="status" value="{{ status_filter }}">
+          <div class="field">
+            <label for="approve-note-{{ r.id }}">Note (optional)</label>
+            <input id="approve-note-{{ r.id }}" name="note" type="text" placeholder="Recorded with the decision"{% if r.stale %} disabled{% endif %}>
+          </div>
+          <button type="submit" class="btn btn-primary"{% if r.stale %} disabled aria-describedby="stale-why-{{ r.id }}"{% endif %} data-approve-request="{{ r.id }}">Approve retirement</button>
+          {% if r.stale %}<p class="hint" id="stale-why-{{ r.id }}">Approval is blocked because this request is stale.</p>{% endif %}
+        </form>
+        <form method="post" action="/retirement-requests/{{ r.id }}/reject" class="form-stack request-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="status" value="{{ status_filter }}">
+          <div class="field">
+            <label for="reject-note-{{ r.id }}">Note (optional)</label>
+            <input id="reject-note-{{ r.id }}" name="note" type="text" placeholder="Recorded with the decision">
+          </div>
+          <button type="submit" class="btn btn-danger" data-reject-request="{{ r.id }}">Reject request</button>
+        </form>
+      </div>
+    {% else %}
+      <p class="hint">{% if r.status == 'approved' %}This request was approved and the entry is retired.{% else %}This request was rejected and the entry stays active.{% endif %}</p>
+    {% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<section class="card entry-empty">
+  <span class="mdi mdi-playlist-check" aria-hidden="true"></span>
+  <h2>No retirement requests{% if status_filter %} with status {{ status_filter }}{% endif %}</h2>
+  <p>Requests appear here when an agent holding the request_retirement permission asks to retire an entry.</p>
+  <p><a class="btn btn-secondary" href="/tokens">Review token permissions</a></p>
+</section>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% import "disclosures.html" as disclosures %}
+{% block content %}
+<div class="workflow">
+<p class="wf-step">Step 2 of 3 · Review and confirm</p>
+<h1>Review import ({{ count }} {{ 'proposal' if count == 1 else 'proposals' }})</h1>
+<p>Values below are redacted. Adjust names, types, merge/split or skip, then confirm. Nothing is written until you confirm.</p>
+<form method="post" action="/import/{{ import_id }}/confirm" class="form-stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% for p in proposals %}
+  <section class="card proposal form-stack" data-proposal-index="{{ loop.index0 }}">
+    <h2>{{ loop.index }}. {{ p.name }} <span class="badge">{{ p.entry_type }}</span>{% if p.retired %} <span class="badge">retired</span>{% endif %}</h2>
+    <p class="hint">Source: {{ p.source_file }}{% if p.older_version_of %} · older version of {{ p.older_version_of }}{% endif %}{% if p.description %} · {{ p.description }}{% endif %}</p>
+    <div class="wf-grid">
+    <div class="field">
+      <label for="name-{{ loop.index0 }}">Entry name</label>
+      <input id="name-{{ loop.index0 }}" name="name_{{ loop.index0 }}" type="text" value="{{ p.name }}">
+    </div>
+    <div class="field">
+      <label for="type-{{ loop.index0 }}">Entry type</label>
+      <select id="type-{{ loop.index0 }}" name="type_{{ loop.index0 }}">
+        {% for t in import_types %}
+        <option value="{{ t.name }}" {% if t.name == p.entry_type %}selected{% endif %}>{{ t.display_name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="merge-into-{{ loop.index0 }}">Merge into another proposal (optional)</label>
+      <select id="merge-into-{{ loop.index0 }}" name="merge_into_{{ loop.index0 }}">
+        <option value="">Do not merge</option>
+        {% for idx in range(proposals|length) %}{% if idx != loop.index0 %}<option value="{{ idx }}">#{{ idx + 1 }} {{ proposals[idx].name }}</option>{% endif %}{% endfor %}
+      </select>
+    </div>
+    </div>
+    <div class="wf-grid wf-options">
+      <label class="checkbox"><input type="checkbox" name="retired_{{ loop.index0 }}" value="1" {% if p.retired %}checked{% endif %}> Store as retired / older version material</label>
+      <label class="checkbox"><input type="checkbox" name="skip_{{ loop.index0 }}" value="1"> Skip this proposal</label>
+      <label class="checkbox"><input type="checkbox" name="split_{{ loop.index0 }}" value="1"> Split into one entry per field (Other entries with 2+ fields only)</label>
+    </div>
+    <h3 id="fields-{{ loop.index0 }}">Redacted fields</h3>
+    {% call disclosures.disclosure("import-fields-" ~ loop.index0, "Show redacted fields", count=p.fields|length, summary="Length and up to two characters at each end; never full values") %}
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="fields-{{ loop.index0 }}">
+    <table class="data-table">
+      <thead><tr><th scope="col">Label</th><th scope="col">Kind</th><th scope="col">Redacted value</th><th scope="col">Description</th></tr></thead>
+      <tbody>
+      {% for label, f in p.fields.items() %}
+        <tr>
+          <td>{{ label }}</td>
+          <td>{{ f.kind }}</td>
+          <td><code>{{ f.redacted }}</code></td>
+          <td>{{ f.description or '—' }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endcall %}
+  </section>
+  {% endfor %}
+  <div class="button-row sticky-actions">
+    {% if proposals %}
+    <label class="checkbox"><input type="checkbox" name="confirm" value="1" required> Confirm import: write these entries</label>
+    <button type="submit" class="btn btn-primary">Confirm import</button>
+    {% else %}<p>No proposals found. Choose another source.</p>{% endif %}
+    <a class="btn btn-secondary" href="/import">Cancel</a>
+  </div>
+</form>
+</div>
+{% endblock %}

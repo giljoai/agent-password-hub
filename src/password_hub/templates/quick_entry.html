@@ -1,0 +1,93 @@
+{% from "drawer.html" import drawer %}
+{% call drawer("quick-entry", "Add an entry", "New secret") %}
+  <div class="drawer-switch" role="group" aria-label="How to add an entry">
+    <button type="button" data-entry-tab="manual" aria-pressed="true">Add it myself</button>
+    <button type="button" data-entry-tab="agent" aria-pressed="false">Ask an agent</button>
+  </div>
+  <form method="post" action="/entries" id="quick-manual" class="form-stack" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="quick_entry" value="1">
+    {% if quick_error %}<p role="alert" class="form-error">{{ quick_error }} The fields were cleared for privacy. Enter the details again.</p>{% endif %}
+    <div class="quick-fields">
+      <label class="field">Name<input type="text" name="name" placeholder="e.g. Home Wi-Fi" required pattern=".*\S.*"></label>
+      <label class="field">Secret type
+        <select name="entry_type">
+          <option value="other" data-mode="fetch">Password</option>
+          {% for spec in quick_types %}
+          <option value="{{ spec.name }}" {% if quick_type == spec.name %}selected{% endif %}
+                  data-mode="{{ 'hub' if spec.default_modes.get('hub') else 'fetch' if spec.default_modes.get('fetch') else 'owner_only' }}">{{ spec.display_name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <label class="field">Description (optional)
+      <input type="text" name="description" placeholder="What is this for? No secrets here.">
+    </label>
+    <fieldset data-fields="other">
+      <input type="hidden" name="custom_label" value="password">
+      <input type="hidden" name="custom_kind" value="secret">
+      <label class="field">Password<input type="password" name="custom_value" autocomplete="new-password" required></label>
+    </fieldset>
+    {% for spec in quick_types %}
+    <fieldset data-fields="{{ spec.name }}" class="form-stack" disabled hidden>
+      {% for f in spec.fields if f.required %}
+      {% set key = 'field__' ~ spec.name ~ '__' ~ f.label %}
+      <label class="field">
+        {{ {'base_url':'API base URL','url':'Website URL','private_key':'SSH private key','token':'API key or token'}.get(f.label, f.label|replace('_', ' ')|capitalize) }}
+        {% if f.label in ('codes', 'note', 'private_key') %}
+          <textarea rows="4" name="{{ key }}" spellcheck="false" autocomplete="off" required></textarea>
+        {% elif f.kind == 'secret' %}
+          <input type="password" name="{{ key }}" autocomplete="new-password" required>
+        {% else %}
+          <input type="text" name="{{ key }}" placeholder="{{ f.description }}" required>
+        {% endif %}
+      </label>
+      {% endfor %}
+    </fieldset>
+    {% endfor %}
+    <input name="modes" type="hidden" value="owner_only">
+    <input name="token_scope" type="hidden" value="selected_only">
+    <label class="field">Who can use this?
+      <select id="quick-who">
+        <option value="owner">Only me</option>
+        <option value="selected">Me and selected agents</option>
+        <option value="all">Me and all eligible agents, including future ones</option>
+      </select>
+    </label>
+    <fieldset id="quick-agents" hidden disabled>
+      <legend>Choose agents</legend>
+      {% for t in quick_tokens %}
+        <label class="checkbox"><input type="checkbox" name="allowed_token_ids" value="{{ t.id }}" {% if not t.includes_future %}disabled{% endif %}>
+          {{ t.name }}{% if not t.includes_future %} (limited to earlier entries){% endif %}
+        </label>
+      {% else %}<p>No active tokens.</p>{% endfor %}
+      {% if not quick_tokens|selectattr('includes_future')|list %}
+        <p class="hint">To allow a new token later, choose “all eligible agents” and include this entry when you create that token.</p>
+      {% endif %}
+    </fieldset>
+    <p class="hint" id="quick-explanation" aria-live="polite"></p>
+    <div class="drawer-line">
+      <a href="/entries/new" class="action-link">Open advanced form</a>
+      <button class="btn btn-primary" type="submit">Save entry</button>
+    </div>
+    <p class="hint">Use the advanced form for file uploads, custom fields or more access options.</p>
+  </form>
+  <section id="quick-agent" hidden class="form-stack">
+    <p>Let an agent prepare the fields. Enter the secret yourself through a private, one-time deposit. Never send secrets in chat.</p>
+    {% set creators = quick_tokens|selectattr('can_create')|list %}
+    {% if creators %}
+      <div class="soft-box"><h3>Agents that can create entries</h3>
+        {% for t in creators %}<div>{{ t.name }}{% if not t.includes_future %} (can create, but can’t use new entries){% endif %}</div>{% endfor %}
+      </div>
+      <p class="hint">Only the creating token is listed on the new entry. Its access limits still apply.</p>
+      <details><summary>Preview request</summary>
+        <pre class="mono-value" id="entry-prompt">Help me prepare a new entry in my private GiljoAI Agent Password Hub. Ask for the type, name and required non-sensitive details only. Stop if the entry must be owner-only or your token lacks permission to create entries. Explain who will be able to use it and wait for my approval. Use the hub’s create_entry workflow. I will supply the secret privately through a one-time write-only deposit outside chat and logs. Never ask me to paste a secret here. Stop if private input is unavailable. Confirm the result without printing entry data.</pre>
+      </details>
+      <button class="btn btn-primary" type="button" data-copy-target="#entry-prompt">Copy entry request</button>
+    {% else %}
+      <p>No active token can create entries yet. Under Agent tokens, choose Manage and enable “Create entries” for a trusted agent.</p>
+      <a class="btn btn-secondary" href="/tokens">Go to agent tokens</a>
+    {% endif %}
+    <p class="hint">Use “Add it myself” for owner-only items.</p>
+  </section>
+{% endcall %}

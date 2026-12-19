@@ -1,0 +1,25 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+dist/
+build/
+*.egg-info/
+/opencode.json
+
+# Local development instructions, tooling, and review material.
+/AGENTS.md
+/CLAUDE.md
+/HANDOFF.md
+/SPEC.md
+/.gitea/
+/.opencode/
+/.claude/
+/.serena/
+/docs/acceptance-*.md
+/docs/handoff-*.md
+/docs/mockups/

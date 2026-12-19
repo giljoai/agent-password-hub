@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% import "disclosures.html" as disclosures %}
+{% block content %}
+<div class="workflow">
+<p class="wf-step">Step 1 of 3 · Choose source</p>
+<h1>Import existing credentials <a class="help-link" href="/help#import-existing-credentials" aria-label="Help: importing existing credentials"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+<p>Nothing is written until you review and explicitly confirm the import. Source files are opened read-only and never modified or deleted.</p>
+<div class="wf-grid">
+<div class="card">
+  <form method="post" action="/import/propose" enctype="multipart/form-data" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="import-files"><span class="mdi mdi-file-upload-outline" aria-hidden="true"></span> Upload one or more files</label>
+      <input id="import-files" type="file" name="files" multiple>
+    </div>
+    <div class="field">
+      <label for="import-directory">Or enter a read-only directory mounted on the hub</label>
+      <input id="import-directory" type="text" name="directory" placeholder="/path/to/credentials">
+    </div>
+    <button type="submit" class="btn btn-primary">Preview import</button>
+  </form>
+</div>
+<div class="card">
+  <h2>What the preview provides</h2>
+  {% call disclosures.disclosure("disc-import-help", "Show what the preview provides", summary="Values are redacted; sources stay untouched") %}
+  <p>Values are redacted. The preview shows length and up to two characters at each end.</p>
+  <ul>
+    <li>Rename, change type or skip a proposal.</li>
+    <li>Choose a target proposal to merge into.</li>
+    <li>Split an Other entry with two or more fields into separate entries.</li>
+  </ul>
+  <p class="hint">Files ending in <code>.bak</code> and items in <code>_retired</code> directories are proposed as retired.</p>
+  {% endcall %}
+</div>
+</div>
+</div>
+{% endblock %}

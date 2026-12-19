@@ -1,0 +1,20 @@
+{# One reusable disclosure: native details/summary keeps keyboard toggling, focus
+   and form submission working without JavaScript. `persist` marks a fixed,
+   code-defined section id whose open state may be remembered between pages;
+   repeated sections (per field, per proposal) must never set it. `force_open`
+   marks a section the server opened for an error or a required flow: the client
+   re-opens it after restoring stored state so a saved "closed" cannot hide it.
+   `anchor` makes the summary a fragment target so section links land
+   on (and open) the disclosure itself. #}
+{% macro disclosure(id, title, open=False, status=None, count=None, summary=None, persist=False, force_open=False, anchor=None) %}
+<details class="disclosure" id="{{ id }}" data-disclosure{% if persist %} data-persist{% endif %}{% if force_open %} data-force-open{% endif %}{% if open or force_open %} open{% endif %}>
+  <summary{% if anchor %} id="{{ anchor }}"{% endif %}>
+    <span class="mdi mdi-chevron-right disclosure-chevron" aria-hidden="true"></span>
+    <span class="disclosure-title">{{ title }}</span>
+    {% if status %}<span class="badge disclosure-status">{{ status }}</span>{% endif %}
+    {% if count is not none %}<span class="disclosure-count">{{ count }}</span>{% endif %}
+    {% if summary %}<span class="disclosure-summary">{{ summary }}</span>{% endif %}
+  </summary>
+  <div class="disclosure-body">{{ caller() }}</div>
+</details>
+{% endmacro %}

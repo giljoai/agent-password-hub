@@ -1,0 +1,34 @@
+services:
+  hub:
+    build: .
+    image: ${GPH_IMAGE:-giljoai-agent-password-hub:1.0.0rc1}
+    container_name: giljoai-agent-password-hub
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Loopback-only by default. For approved private LAN access, set
+      # GPH_BIND_IP to the hub host's approved private IPv4 address and
+      # persist it in .env so recreation keeps the binding.
+      - "${GPH_BIND_IP:-127.0.0.1}:8443:8443"
+    environment:
+      GPH_DB_PATH: /data/vault.db
+      GPH_HOST: 0.0.0.0
+      GPH_PORT: "8443"
+      GPH_INSECURE_MCP: ${GPH_INSECURE_MCP:-0}
+      GPH_SECURE_COOKIES: "1"
+      GPH_TLS_HOSTNAME: ${GPH_TLS_HOSTNAME:-localhost}
+      GPH_TLS_CERT_PATH: ${GPH_TLS_CERT_PATH:-}
+      GPH_TLS_KEY_PATH: ${GPH_TLS_KEY_PATH:-}
+      GPH_KEY_FILE_PATH: ${GPH_KEY_FILE_PATH:-/keyfile/hub.key}
+    volumes:
+      - gph-data:/data
+      - gph-keyfile:/keyfile
+volumes:
+  gph-data:
+  gph-keyfile:

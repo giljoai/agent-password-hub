@@ -1,0 +1,257 @@
+{% extends "base.html" %}
+{% from "access_preview.html" import access_matrix %}
+{% from "drawer.html" import drawer %}
+{% macro mark(client) %}
+  {% set icon = client_icons.get(client) %}
+  <span class="agent-mark {{ icon or '' }}" aria-hidden="true">
+    {% if icon %}<img alt="" src="/static/brand/agents/{{ icon }}.svg">
+    {% elif client == 'Hermes' %}H
+    {% else %}<span class="mdi mdi-key-outline"></span>{% endif %}
+  </span>
+{% endmacro %}
+{% macro agent_options() %}
+  {% for client in harnesses %}
+    <option value="{{ client }}"{% if client == default_harness %} selected{% endif %}>{{ client }}</option>
+  {% endfor %}
+{% endmacro %}
+{% block content %}
+{% set active_count = tokens|rejectattr('revoked_at')|list|length %}
+<div class="token-home">
+  <div class="page-head">
+    <div><h1>Agent tokens</h1><p class="page-intro">Give each agent its own key to the entries you choose.</p></div>
+    <a class="help-link" href="/help#instructions-vs-grants"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span>How it works</a>
+  </div>
+  <div class="token-tools" id="existing">
+    <div class="token-filters" role="group" aria-label="Token status">
+      <button type="button" data-status="active" aria-pressed="true">Active <span>{{ active_count }}</span></button>
+      <button type="button" data-status="revoked" aria-pressed="false">Revoked <span>{{ tokens|length - active_count }}</span></button>
+    </div>
+    <label class="token-search"><span class="mdi mdi-magnify" aria-hidden="true"></span>
+      <input type="search" id="token-search" placeholder="Search tokens" aria-label="Search tokens" autocomplete="off">
+    </label>
+  </div>
+  <div class="token-panel">
+    <table class="token-list" aria-label="Agent tokens">
+      <thead><tr><th>Agent</th><th>Can use</th><th>Extra permissions</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>
+      {% for t in tokens %}
+        <tr data-token-id="{{ t.id }}" data-state="{{ 'revoked' if t.revoked_at else 'active' }}">
+          <td><div class="agent-id">{{ mark(t.client) }}
+            <div>{% if t.client and t.name != t.client %}
+              <strong>{{ t.client }}</strong><small data-token-name>{{ t.name }}</small>
+              {% else %}<strong data-token-name>{{ t.name }}</strong>{% endif %}
+            </div>
+          </div></td>
+          <td>{% if t.revoked_at %}No access{% else %}{{ t.usable }} {{ 'entry' if t.usable == 1 else 'entries' }}{% endif %}</td>
+          <td>{% if t.revoked_at %}Disabled{% elif not t.granted_count %}None{% else %}{{ t.grants|selectattr('granted')|map(attribute='label')|join(', ') }}{% endif %}</td>
+          <td>{% if t.last_used_at %}<time datetime="{{ t.last_used_at }}" title="{{ t.last_used_at|localtime }}">{{ t.last_used_at|localtime }}</time>{% else %}Never{% endif %}</td>
+          <td><a class="action-link" href="#manage-{{ t.id }}" data-drawer="manage-{{ t.id }}" aria-label="{{ 'Details for' if t.revoked_at else 'Manage' }} {{ t.name }}">{{ 'Details' if t.revoked_at else 'Manage' }} <span class="mdi mdi-chevron-right" aria-hidden="true"></span></a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="token-empty" role="status" {% if active_count %}hidden{% endif %}>
+      <h3>No active tokens yet</h3>
+      <p>Send a setup prompt first. Create the token when your agent pauses.</p>
+      <button type="button" class="btn btn-primary" data-choose="prompts" disabled>Connect an agent</button>
+    </div>
+    <p id="token-no-results" class="token-empty" role="status" hidden></p>
+  </div>
+  <button type="button" class="action-link" id="all-tokens" hidden></button>
+  <h2>Quick actions</h2>
+  <div class="action-tiles">
+    {% for action, icon, label, description in [
+        ('create', 'key-plus', 'Create a token', 'Choose an agent and set its access.'),
+        ('prompts', 'message-text-outline', 'Connect an agent' if active_count else 'Copy agent prompts', 'Get setup instructions or usage rules.'),
+        ('quick-entry', 'lock-plus-outline', 'Add an entry', 'Save a secret yourself or ask an agent.')
+    ] %}
+    <a href="{{ '/entries/new' if action == 'quick-entry' else '#' ~ action }}" class="action-tile"
+       {% if action == 'quick-entry' %}data-drawer="quick-entry"{% else %}data-choose="{{ action }}"{% endif %}>
+      <span class="mdi mdi-{{ icon }}" aria-hidden="true"></span>
+      <strong>{{ label }}</strong><span>{{ description }}</span>
+      <span class="mdi mdi-arrow-right" aria-hidden="true"></span>
+    </a>
+    {% endfor %}
+  </div>
+</div>
+
+{% call drawer("choose-client", "Choose your agent", "Agent setup") %}
+  <div class="drawer-line soft-box" id="start-prompt">
+    <span>First time connecting?</span><button type="button" class="action-link" data-choose="prompts">Start with a prompt</button>
+  </div>
+  <div class="provider-grid">
+    {% for client in harnesses %}
+      <button type="button" class="btn btn-secondary" data-client="{{ client }}">{{ mark(client) }}{{ client }}</button>
+    {% endfor %}
+  </div>
+{% endcall %}
+
+{% call drawer("create", "Create a token", "For you only") %}
+  <form method="post" action="/tokens" class="form-stack" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if error %}<p role="alert" class="form-error">{{ error }}</p>{% endif %}
+    <div class="agent-id"><span data-agent-mark>{{ mark(default_harness) }}</span>
+      <label class="field">Agent<select name="client" id="client-select">{{ agent_options() }}</select></label>
+    </div>
+    <label class="field" for="token-name">Token name
+      <input id="token-name" name="name" type="text" placeholder="e.g. Work laptop" value="{{ draft.get('name', '') }}" required pattern=".*\S.*">
+    </label>
+    <details id="disc-token-scope" open>
+      <summary>Which entries can it use?</summary>
+      <fieldset data-scope-group>
+        <legend class="sr-only">Entry access</legend>
+        <label class="radio-option"><input type="radio" name="entry_scope" value="selected_only" data-scope-radio {% if draft.get('entry_scope') != 'all_active' %}checked{% endif %}>Only entries I select</label>
+        <div data-scope-list="selected_only" class="entry-choices">
+          {% for e in entries if e.state == 'active' %}
+          <label class="checkbox"><input type="checkbox" name="entry_limit" value="{{ e.id }}" {% if e.id in draft.get('entry_limit', []) %}checked{% endif %}>
+            <span>{{ e.name }}
+              {% if not e.hub and not e.fetch %}<small class="hint">{{ 'Metadata only' if e.discover else 'No access until you change this entry’s permissions' }}</small>{% endif %}
+            </span>
+          </label>
+          {% else %}<p class="hint">No active entries yet.</p>{% endfor %}
+        </div>
+        <label class="radio-option"><input type="radio" name="entry_scope" value="all_active" data-scope-radio {% if draft.get('entry_scope') == 'all_active' %}checked{% endif %}>All eligible entries, including future ones</label>
+        <p class="hint" id="scope-help">Select none for a connection without entry access. Each entry must also allow this token.</p>
+      </fieldset>
+    </details>
+    <details id="disc-token-grants" {% if draft.get('grants') %}open{% endif %}>
+      <summary>Extra permissions <span id="grant-summary">All off</span></summary>
+      {% for g in grant_catalog %}
+        <label class="checkbox grant-option"><input type="checkbox" name="grants" value="{{ g.name }}" {% if g.name in draft.get('grants', []) %}checked{% endif %}>
+          <span>{{ g.label }}<small>{{ g.summary }}</small></span></label>
+      {% endfor %}
+    </details>
+    <button type="button" class="action-link" data-preview-access="/tokens/preview-access" data-preview-kind="token" data-preview-target="#access-preview-result">Check effective access</button>
+    <div id="access-preview-result" class="access-preview" aria-live="polite" hidden></div>
+    <div class="drawer-line"><button type="button" data-close class="action-link">Cancel</button><button type="submit" class="btn btn-primary">Create token</button></div>
+  </form>
+{% endcall %}
+
+{% call drawer("prompts", "Copy agent prompts", "For your agent") %}
+  <div class="agent-id"><span data-agent-mark>{{ mark(default_harness) }}</span>
+    <label class="field">Agent<select id="harness-select" name="harness" disabled>{{ agent_options() }}</select></label>
+  </div>
+  <script id="harness-prompt-data" type="application/json">{{ harness_prompts|tojson }}</script>
+  <div class="drawer-switch" role="group" aria-label="Prompt type">
+    <button type="button" data-prompt="setup" aria-pressed="true">Setup</button>
+    <button type="button" data-prompt="behavior" aria-pressed="false">Usage rules</button>
+  </div>
+  <section class="form-stack" id="setup-panel">
+    <div><h3>Before creating a token</h3>
+    <p>Paste the setup prompt into your agent’s chat. Leave this panel open. When your agent asks, come back and click <strong>Create agent token</strong>.</p></div>
+    <p class="safe-box">Safe for chat. The prompt contains no token or entry data.</p>
+    <details><summary>Preview setup prompt</summary><pre id="setup-prompt" class="mono-value">{{ setup_prompt }}</pre></details>
+    <button type="button" class="btn btn-primary" data-copy-target="#setup-prompt">Copy setup prompt</button>
+    <button type="button" class="btn btn-primary" id="from-prompt">Create agent token</button>
+    <p class="hint">OpenCode V2? <a href="/help#opencode-v2-setup">Setup steps</a> cover config, private token entry and verification.</p>
+  </section>
+  <section class="form-stack" id="behavior-panel">
+    <div><h3>Check the connection</h3>
+    <p>Reload the agent and ask it to confirm the hub’s tools are available without displaying any entry data.</p></div>
+    <div><h3>Usage rules · Optional</h3><p>Paste these rules into chat to explain how to handle credentials. They don’t grant access.</p></div>
+    <details><summary>Preview usage rules</summary><pre id="behavior-prompt" class="mono-value">{{ behavior_prompt }}</pre></details>
+    <button type="button" class="btn btn-primary" data-copy-target="#behavior-prompt">Copy usage rules</button>
+    <button type="button" class="btn btn-secondary" data-close>Done</button>
+  </section>
+  <a href="/help#connect-an-mcp-client">How to connect an agent</a>
+{% endcall %}
+
+{% if raw_token %}
+<dialog id="private-token" class="drawer" aria-labelledby="private-heading" data-created-id="{{ created_token.id }}">
+  <header><div><small>Private · Only you</small><h2 id="private-heading" tabindex="-1">Save your token now</h2></div></header>
+  <section class="drawer-content form-stack">
+    <div class="agent-id">{{ mark(created_token.client) }}
+      <div><strong>{{ created_token.name }}</strong>
+      <small>Can use {{ created_token.usable }} {{ 'entry' if created_token.usable == 1 else 'entries' }}</small></div>
+    </div>
+    <p class="alert alert-warning">Shown once. {% if created_token.client == 'OpenCode' %}Enter it in the private prompt described below. Keep it out of your configuration file.{% else %}Enter it privately in {{ created_token.client or 'your agent' }}’s approved settings.{% endif %} Never paste it into chat. If you already did, revoke it and create a replacement privately.</p>
+    <div class="private-value">
+      <pre class="mono-value masked" id="raw-agent-token" aria-hidden="true">{{ raw_token }}</pre>
+      <button type="button" class="action-link" id="show-token" aria-pressed="false">Show</button>
+    </div>
+    <button type="button" class="btn btn-primary" data-copy-target="#raw-agent-token">Copy token</button>
+    <p class="hint">If you lose this token, revoke it and create another.</p>
+    <details><summary>Where does it go in {{ created_token.client or 'my agent' }}?</summary>
+      {% if created_token.client != 'OpenCode' %}<p>Open the MCP settings for the remote HTTP server. Verify your private hub address and port. Use the client’s secure credential storage. If it’s unavailable, pause setup.</p>{% endif %}
+      {% if created_token.client == 'Codex' %}<p>Codex can read the token from the environment variable named in this template.</p>{% endif %}
+      {% for snippet in mcp_snippets %}
+      {% if not created_token.client %}<h3>{{ snippet.name }}</h3>{% endif %}
+      {% if snippet.name == 'OpenCode' %}
+      <div id="opencode-setup">
+        <p><strong>OpenCode V2</strong> · <a href="/help#opencode-v2-setup" target="_blank" rel="noopener noreferrer">Setup steps (new tab)</a></p>
+        <p>Enter the token once in the private window your agent prepared. Never paste it in chat. The pairing helper asks before saving an unencrypted file that programs running as you and administrators can read.</p>
+        <p>This <code>mcp.servers</code> template is an example only. Your agent checks the approved profile, unique server name and verified CA before enabling it. The name in the file path must match the server name.</p>
+      </div>
+      {% endif %}
+      <pre class="mono-value" id="mcp-snippet-{{ loop.index }}">{{ snippet.snippet }}</pre>
+      <button type="button" class="btn btn-secondary" data-copy-target="#mcp-snippet-{{ loop.index }}">Copy template</button>
+      {% if snippet.name == 'OpenCode' %}
+      <div id="opencode-private-entry">
+        <p>Your agent checks the shared service and runs a search after a normal restart. An empty vault works. You don’t need to create a test entry.</p>
+      </div>
+      {% endif %}
+      {% else %}
+      <pre class="mono-value">giljo-password-hub
+Streamable HTTP
+https://&lt;owner-confirmed-host&gt;:&lt;port&gt;/mcp
+Authorization: Bearer &lt;private-token&gt;</pre>
+      {% endfor %}
+    </details>
+    <details id="created-permissions"><summary>Permissions granted</summary>
+      {% for g in created_token.grants %}<p>{{ g.label }}: {{ 'granted' if g.granted else 'off' }}</p>{% endfor %}
+    </details>
+    <label class="checkbox"><input type="checkbox" id="token-saved">I’ve saved the token privately.</label>
+    <div class="drawer-line">
+      <form method="post" action="/tokens/{{ created_token.id }}/revoke" data-confirm="Discard and revoke this token?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-danger">Discard &amp; revoke</button>
+      </form>
+      <button type="button" class="btn btn-secondary" id="finish-token" disabled>Continue</button>
+    </div>
+  </section>
+</dialog>
+{% endif %}
+
+{% for t in tokens %}
+{% call drawer("manage-" ~ t.id, "Revoked token" if t.revoked_at else "Manage token", t.client or "Agent access") %}
+  <div class="agent-id">{{ mark(t.client) }}<strong>{{ t.name }}</strong></div>
+  <div class="hint">Created {{ t.created_at|localtime }}<br>Last used: {{ t.last_used_at|localtime if t.last_used_at else 'Never' }}
+    {% for row in t.access_rows if row.id == t.last_used_entry %} · {{ row.name }}{% endfor %}
+    {% if t.revoked_at %}<br>Revoked {{ t.revoked_at|localtime }}. This token can’t be used again.{% endif %}
+  </div>
+  <div><h3>Can use {{ t.usable }} {{ 'entry' if t.usable == 1 else 'entries' }}</h3>
+    {% if not t.revoked_at %}<p>{{ 'Includes future entries that allow this token.' if t.entry_limit is none else t.scope_note }}</p>{% endif %}
+    {% for row in t.access_rows if row.hub or row.fetch %}<div class="drawer-line entry-line"><strong>{{ row.name }}</strong><small>{{ 'Hub operations' if row.hub }}{{ ' · ' if row.hub and row.fetch }}{{ 'One-time links' if row.fetch }}</small></div>{% endfor %}
+  </div>
+  <details id="token-access-{{ t.id }}"><summary>See effective access for every entry</summary>
+    {{ access_matrix(rows=t.access_rows, subject_heading="Entry", create_entry_granted=t.create_entry_granted) }}
+  </details>
+  <div><h3>Extra permissions</h3>
+    {% if not t.revoked_at %}<p class="hint">Each change takes effect immediately.</p>{% endif %}
+    {% for g in t.grants %}
+    <div class="drawer-line grant-line">
+      <div><strong>{{ g.label }}</strong><small>{{ g.detail }}</small></div>
+      {% if not t.revoked_at %}
+      <form method="post" action="/tokens/{{ t.id }}/grants" data-grant-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="scope" value="{{ g.name }}">
+        <input type="hidden" name="action" value="{{ 'revoke' if g.granted else 'grant' }}">
+        <button type="submit" class="btn btn-secondary" aria-pressed="{{ 'true' if g.granted else 'false' }}" aria-label="{{ 'Revoke' if g.granted else 'Grant' }} {{ g.label }} for {{ t.name }}">{{ 'On' if g.granted else 'Off' }}</button>
+      </form>
+      {% else %}<span>Off</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  <div class="drawer-line">
+    {% if not t.revoked_at %}
+    <form method="post" action="/tokens/{{ t.id }}/revoke" data-confirm="Revoke this token? The agent will lose access immediately.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-danger" aria-label="Revoke {{ t.name }}">Revoke token</button>
+    </form>
+    {% endif %}
+    <button type="button" class="btn btn-secondary" data-close>Done</button>
+  </div>
+{% endcall %}
+{% endfor %}
+{% include "quick_entry.html" %}
+{% endblock %}

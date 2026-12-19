@@ -1,0 +1,152 @@
+/* Owner workflows share the shell's form, table and colour tokens. */
+.workflow { overflow-wrap: anywhere; }
+.workflow :is(fieldset, .field, .card, form, input, select) { min-width: 0; }
+.workflow :is(input, select, .btn, pre) { max-width: 100%; }
+.workflow .btn { white-space: normal; text-align: center; }
+.workflow pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.workflow :is(h1, h2, label) .mdi { color: var(--info); margin-inline-end: 4px; }
+.workflow :is(h2, h3)[id] { scroll-margin-top: 6rem; }
+.workflow .form-stack > :is(h2, h3, p, .card) { margin-block: 0; }
+.workflow .form-stack > p:not(.hint) { max-width: 84ch; }
+.workflow .form-stack > [role="status"]:empty { margin-top: -0.9rem; }
+.workflow .wf-divider { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
+.workflow .wf-links { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.wf-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  min-width: var(--tap);
+  color: var(--body);
+  text-underline-offset: 4px;
+  text-decoration-color: var(--border);
+}
+.wf-links a:hover { color: var(--accent-hover); text-decoration-color: currentColor; }
+.wf-auth.card { max-width: 30rem; margin: clamp(16px, 6vh, 64px) auto; padding: clamp(16px, 4vw, 32px); }
+.wf-auth h1 { margin-top: 0; }
+.wf-auth > p, .wf-auth .form-stack p { color: var(--secondary); margin-top: 0; }
+.wf-auth .wf-links { justify-content: center; margin-top: 8px; }
+.wf-auth > :last-child { margin-bottom: 0; }
+.workflow .wf-step { font: 500 0.8rem var(--font-mono); color: var(--info); margin: 0 0 8px; }
+.workflow .wf-step + h1 { margin-top: 0; }
+.workflow li + li { margin-top: 8px; }
+.wf-grid, .wf-maintenance {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 16px;
+}
+.wf-maintenance { margin-top: 24px; }
+.wf-grid > .card, .wf-maintenance > .card { margin: 0; }
+.wf-limits, .wf-results, .wf-options { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.wf-limits { align-items: end; }
+.wf-options { row-gap: 4px; }
+.wf-options .checkbox { padding: 4px 8px; border-radius: var(--radius-md); }
+.wf-options .checkbox:is(:hover, :focus-within, :has(:checked)) { background: var(--elevated); }
+.workflow #link_lifetime_seconds { max-width: 12rem; }
+.workflow .search-bar { margin: 0; gap: 8px; }
+.workflow .wf-active { color: var(--success); }
+.workflow .data-table { min-width: 42rem; }
+.workflow .data-table td { max-width: 22rem; white-space: normal; }
+.wf-events .data-table { min-width: 54rem; }
+.wf-events td:is(:first-child, :nth-child(n+4)) { font: 400 0.82rem/1.5 var(--font-mono); }
+.wf-events .row-denied { background: var(--tint-danger); }
+.wf-events .outcome-revoked { border-color: var(--danger-strong); color: var(--danger); }
+.wf-events .outcome-denied { border-color: var(--danger-strong); color: var(--danger); }
+.wf-events .outcome-warning { border-color: var(--warning); color: var(--warning); }
+.activity-filter .field { min-width: 0; }
+.activity-filter #activity-limit { max-width: 7rem; }
+.wf-links a[aria-current="page"] { color: var(--accent); text-decoration-color: currentColor; font-weight: 600; }
+.grant-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--elevated);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.grant-card h3, .grant-card h4 { margin: 0 0 6px; font-size: 1rem; }
+.grant-card p { color: var(--secondary); font-size: 0.86rem; margin: 0; }
+.grant-card-on { border-color: rgba(103, 189, 109, 0.55); }
+.grant-option { align-items: flex-start; }
+.grant-option > span { display: flex; flex-direction: column; gap: 2px; }
+.grant-option strong { font-weight: 600; color: var(--headline); }
+.wf-tokens .data-table { min-width: 64rem; }
+.grant-list { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.grant-toggle { display: inline-flex; }
+.grant-toggle .btn { font-size: 0.78rem; padding: 0.2rem 0.5rem; min-height: 2rem; white-space: nowrap; opacity: 1; }
+.grant-toggle .btn .mdi { font-size: 0.95rem; }
+.grant-toggle .grant-on { border-color: rgba(103, 189, 109, 0.65); color: var(--body); }
+.grant-toggle .grant-on .mdi { color: var(--success); }
+.grant-toggle .grant-off { color: var(--secondary); }
+.grant-toggle .grant-off .mdi { color: var(--muted); }
+.grant-toggle .btn:hover, .grant-toggle .btn:focus-visible { border-color: var(--accent); color: var(--headline); }
+.request-card h2 { margin: 0; font-size: 1.2rem; }
+.request-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.request-card .meta-grid { grid-template-columns: minmax(8rem, 11rem) minmax(0, 1fr); }
+.request-card .meta-grid dd { white-space: pre-wrap; }
+.request-card > .hint { margin: 10px 0 0; }
+.request-stale { border-color: var(--warning); }
+.request-conflict { border-color: var(--danger-strong); box-shadow: 0 0 0 2px var(--tint-danger); }
+.request-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 16px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.request-form { gap: 8px; }
+.request-form .field { gap: 4px; }
+.request-form .field input { min-height: var(--tap); }
+.request-form .btn { align-self: flex-start; }
+.request-form .btn:disabled { border-color: var(--border); color: var(--muted); opacity: 0.65; }
+.wf-queue { display: flex; flex-direction: column; gap: 16px; }
+.wf-queue .card { margin: 0; }
+.conflict-card { border-color: var(--danger-strong); }
+.conflict-card .form-stack { flex: 1 1 18rem; }
+.conflict-card > .button-row { margin-top: 12px; }
+.pending-list { margin: 8px 0 12px; padding-left: 1.2rem; }
+.pending-list li + li { margin-top: 4px; }
+
+/* ---- offline Help --------------------------------------------------------- */
+/* The Help page renders the packaged Markdown body plus the fixed prompt
+   catalogs; these styles only add presentation to the shared shell. */
+.help-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: var(--radius-md);
+  color: var(--secondary);
+  vertical-align: middle;
+}
+.help-link .mdi { font-size: 1.1rem; }
+.help-link:is(:hover, :focus-visible) { color: var(--accent); background: rgba(255, 255, 255, 0.04); }
+.help-toc ol { margin: 0; padding-left: 1.4rem; }
+.help-toc li { margin-top: 4px; }
+.help-toc li a { color: var(--body); text-underline-offset: 4px; text-decoration-color: var(--border); }
+.help-toc li a:is(:hover, :focus-visible) { color: var(--accent-hover); text-decoration-color: currentColor; }
+.help-toc .help-toc-level-2, .help-toc .help-toc-level-3 { margin-left: 1.1rem; }
+.help-body :is(h2, h3, h4) { scroll-margin-top: 6rem; }
+.help-body h2 { margin-top: 1.4rem; }
+.help-body h2:first-child { margin-top: 0; }
+.help-body h3 { margin-top: 1.1rem; }
+.help-body ul, .help-body ol { margin: 0 0 0.75rem; padding-left: 1.4rem; }
+.help-body li + li { margin-top: 6px; }
+.help-body hr { border: 0; border-top: 1px solid var(--border); margin: 1.2rem 0; }
+.help-body code { font-family: var(--font-mono); font-size: 0.88em; background: var(--elevated); border: 1px solid var(--border-smooth); border-radius: var(--radius-sm); padding: 0.05rem 0.3rem; overflow-wrap: anywhere; }
+.help-copy-block, .help-prompt-block { margin-top: 0.7rem; }
+.help-copy-block pre, .help-prompt-block pre { margin-bottom: 0.5rem; }
+.help-body > pre { margin: 0.7rem 0; }
+.help-prompt-block { margin-top: 1.1rem; }
+.help-prompt-block h3 { margin-bottom: 0.4rem; }
+@media (min-width: 48rem) {
+  .wf-maintenance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wf-maintenance > :nth-child(2) { grid-column: 2; grid-row: 1 / span 2; }
+  .workflow:not(.wf-auth) .form-stack > .btn { align-self: flex-start; }
+}
+@media (max-width: 36rem) {
+  .workflow .button-row > *, .wf-auth .btn { width: 100%; }
+  .workflow .page-head { align-items: flex-start; }
+  .request-card .meta-grid { grid-template-columns: minmax(0, 1fr); }
+  .grant-toggle .btn { white-space: normal; }
+}

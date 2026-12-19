@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="workflow wf-auth card">
+<h1><span class="mdi mdi-key-outline" aria-hidden="true"></span> Recover with recovery key <a class="help-link" href="/help#troubleshooting" aria-label="Help: the recovery key and a locked vault"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
+<p>Recovery sets a new owner password, issues a new recovery key and ends all sessions. Encrypted data and agent tokens are kept.</p>
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}{% if message %} {{ message }}{% endif %}</div>{% endif %}
+<form method="post" action="/recover" class="form-stack">
+  <div class="field">
+    <label for="recovery_key">Recovery key</label>
+    <input type="password" id="recovery_key" name="recovery_key" autocomplete="off" required>
+  </div>
+  <div class="field">
+    <label for="new_password">New owner password</label>
+    <input type="password" id="new_password" name="new_password" autocomplete="new-password" required>
+  </div>
+  <button type="submit" class="btn btn-primary">Recover hub</button>
+</form>
+<div class="wf-links"><a href="/sign-in">Back to sign in</a></div>
+</div>
+{% endblock %}

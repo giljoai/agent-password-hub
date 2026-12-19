@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-cookie-name" content="{{ csrf_cookie_name or 'gph_csrf' }}">
+  <meta name="color-scheme" content="dark">
+  <title>{{ title }} · {{ product_title }}</title>
+  <link rel="icon" href="/static/brand/gil-key.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/mdi/css/materialdesignicons.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/entries.css">
+  <link rel="stylesheet" href="/static/workflows.css">
+  <link rel="stylesheet" href="/static/actions.css">
+  <script src="/static/app.js" defer></script>
+  {% if active in ('tokens', 'entries') %}<script src="/static/actions.js" defer></script>{% endif %}
+</head>
+<body{% if not csrf_token %} class="auth-shell"{% endif %}>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/" aria-label="{{ product_title }} home">
+      <img class="brand-mark" src="/static/brand/gil-key.svg" width="59" height="29" alt="">
+      <span class="brand-text">Password Hub</span>
+    </a>
+    {% if csrf_token %}
+    <nav aria-label="Main navigation" class="nav" id="site-nav">
+      {% for section, href, label, icon in [
+        ('entries', '/entries', 'Entries', 'safe-square-outline'), ('tokens', '/tokens', 'Agent tokens', 'key-outline'),
+        ('activity', '/activity', 'Activity', 'history'), ('import', '/import', 'Import', 'import'),
+        ('retirement', '/retirement-requests', 'Retirement', 'playlist-check'), ('settings', '/settings', 'Settings', 'cog-outline'),
+        ('help', '/help', 'Help', 'help-circle-outline')
+      ] %}
+      <a href="{{ href }}" class="nav-link"{% if active == section %} aria-current="page"{% endif %}>
+        <span class="mdi mdi-{{ icon }} nav-icon" aria-hidden="true"></span>{{ label }}
+      </a>
+      {% endfor %}
+    </nav>
+    <div class="session-actions">
+      {% for action, label, icon in [('lock', 'Lock', 'lock-outline'), ('logout', 'Sign out', 'logout')] %}
+      <form method="post" action="/{{ action }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-secondary btn-sm" title="{{ label }}">
+          <span class="mdi mdi-{{ icon }} btn-icon" aria-hidden="true"></span><span>{{ label }}</span>
+        </button>
+      </form>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+</header>
+<main id="main" class="container" tabindex="-1">
+  {% if notice %}
+  <div class="notice" role="status"><span class="mdi mdi-check-circle-outline" aria-hidden="true"></span> Action completed: {{ notice|replace('_', ' ') }}.</div>
+  {% endif %}
+  {% if error %}
+  <div class="alert alert-error" role="alert"><span class="mdi mdi-alert-circle-outline" aria-hidden="true"></span> {{ error }}</div>
+  {% endif %}
+  {% if active != 'tokens' %}<div id="disclosure-toolbar" hidden>
+    <button type="button" class="btn btn-secondary btn-sm" id="expand-all" disabled aria-expanded="false">Expand all</button>
+  </div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+<footer class="footer">
+  <div class="footer-line"><strong>© 2026 GiljoAI® LLC</strong><span>For more tools and services, visit <b>giljo.ai</b>.</span></div>
+  <p>Password Hub is free and runs on your private LAN. Your privacy depends on how you secure your network, devices and agents.</p>
+  <p>Use at your own risk. No support or service commitments.</p>
+  <details>
+    <summary>AI risks and liability</summary>
+    <p>AI agents can make mistakes, expose credentials or take unintended actions. You choose whether to use Password Hub and assume full responsibility for securing your installation, granting access, supervising agents and backing up your data.</p>
+    <p>The MIT License applies. There are no separate terms of service. GiljoAI LLC provides the software “as is,” without warranty, support or any commitment to maintain it. To the fullest extent permitted by law, GiljoAI LLC disclaims liability for claims, losses or damages arising from use of the software, including unauthorized access, data loss and actions taken by AI agents.</p>
+  </details>
+  <div class="footer-line"><a href="/help">Help</a>{% if app_version %}<span class="footer-version">Version {{ app_version }}</span>{% endif %}</div>
+</footer>
+<dialog id="reauth-dialog" aria-labelledby="reauth-title">
+  <form method="dialog" id="reauth-form">
+    <h2 id="reauth-title"><span class="mdi mdi-shield-key-outline" aria-hidden="true"></span> Confirm your password</h2>
+    <p>This action needs fresh authentication. Enter your owner password to continue.</p>
+    <label for="reauth-password">Owner password</label>
+    <input type="password" id="reauth-password" name="password" autocomplete="current-password" required>
+    <p class="form-error" id="reauth-error" role="alert"></p>
+    <div class="button-row">
+      <button type="submit" class="btn btn-primary" id="reauth-submit">Continue</button>
+      <button type="button" class="btn btn-secondary" id="reauth-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

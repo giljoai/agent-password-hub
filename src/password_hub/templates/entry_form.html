@@ -1,0 +1,266 @@
+{% extends "base.html" %}
+{% import "disclosures.html" as disclosures %}
+{% macro custom_row(label="", kind="secret", description="") %}
+<div class="custom-row" data-move-row>
+  <label>Label <input type="text" name="custom_label" value="{{ label }}" autocomplete="off"></label>
+  <label>Kind
+    <select name="custom_kind" data-custom-kind>
+      <option value="secret" {% if kind != 'plain' %}selected{% endif %}>secret</option>
+      <option value="plain" {% if kind == 'plain' %}selected{% endif %}>plain</option>
+    </select>
+  </label>
+  <label>Value <textarea name="custom_value" rows="2" autocomplete="off" spellcheck="false"></textarea></label>
+  <label>Description <input type="text" name="custom_desc" value="{{ description }}" autocomplete="off"></label>
+  <div class="custom-row-actions">
+    <button type="button" class="btn btn-secondary btn-sm generate-btn" data-generate-row{% if kind == 'plain' %} disabled{% endif %}>Generate password</button>
+    <span class="field-order-controls">
+      <button type="button" class="btn btn-secondary btn-sm" data-move-field="up" aria-label="Move this custom field up"><span class="mdi mdi-arrow-up" aria-hidden="true"></span></button>
+      <button type="button" class="btn btn-secondary btn-sm" data-move-field="down" aria-label="Move this custom field down"><span class="mdi mdi-arrow-down" aria-hidden="true"></span></button>
+    </span>
+  </div>
+</div>
+{% endmacro %}
+{% block content %}
+{% set selected_type = entry.type if entry else (draft_type or (duplicate.type if duplicate else '')) %}
+{% set checked_modes = entry_modes if entry is not none else (draft_modes or []) %}
+{% set checked_token_ids = entry_token_ids if entry is not none else (draft_token_ids or []) %}
+<h1>{% if is_edit %}Edit {{ entry.name }}{% elif duplicate %}Duplicate structure{% else %}Add entry{% endif %} <a class="help-link" href="/help#entries-fields-and-modes" aria-label="Help: entry types, fields and use modes"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
+{% if duplicate %}
+<div class="alert alert-info" role="status">
+  <span class="mdi mdi-content-copy" aria-hidden="true"></span>
+  <p><strong>Duplicating structure from “{{ duplicate.source_name }}”.</strong> Only the entry type{% if duplicate.custom_fields %} and the custom field layout{% endif %} are carried over. Enter new values, name this entry and choose how agents may use it before saving. The source entry is unchanged.</p>
+</div>
+{% endif %}
+{% if conflict %}
+<div class="alert alert-error" role="alert">
+  <strong>Stale edit conflict.</strong> {{ error }} Your change was not saved because the entry changed while you were editing. Review the current values below and save again if they are still right.
+</div>
+{% elif error %}
+<div class="alert alert-error" role="alert">{{ error }}</div>
+{% endif %}
+{% if source_warning %}
+<div class="alert alert-warning" role="status">{{ source_warning }}</div>
+{% endif %}
+<form method="post" enctype="multipart/form-data" action="{% if is_edit %}/entries/{{ entry.id }}/edit{% else %}/entries{% endif %}" class="form-stack" id="entry-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if duplicate or draft_is_duplicate %}
+  <input type="hidden" name="duplicate_draft" value="1">
+  {% endif %}
+  {% if is_edit %}
+  <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+  {% endif %}
+  <section class="card">
+    <h2><span class="entry-step">01</span> Type and fields</h2>
+    <p class="hint">Use secret fields for sensitive values. Agents with access can read plain fields and descriptions.{% if is_edit %} Leave secret values blank to keep them.{% else %} A field marked Required must be filled in.{% endif %}</p>
+    {% if is_edit %}
+    <div class="field">
+      <label for="entry_type">Entry type</label>
+      <input id="entry_type" value="{{ spec_display_name }}" disabled>
+      <p class="hint">Entry type is set at creation; create a new entry to use another type.</p>
+    </div>
+    <div id="type-guidance" class="guidance">{{ spec_guidance|default('') }}</div>
+    {% else %}
+    <div class="field">
+      <label for="entry_type">Entry type</label>
+      <select id="entry_type" name="entry_type" required>
+        <option value="">Choose a type first</option>
+        {% for t in catalog %}
+        <option value="{{ t.name }}" {% if selected_type == t.name %}selected{% endif %}>{{ t.display_name }}</option>
+        {% endfor %}
+      </select>
+      <p class="hint">The type decides the fields, guidance and default use modes.</p>
+    </div>
+    <div id="type-guidance" class="guidance" aria-live="polite">{% if duplicate %}{{ spec_guidance }}{% endif %}</div>
+    {% endif %}
+    {% if not is_edit %}
+    {% for t in catalog %}
+    <fieldset class="type-section fields-section" data-type="{{ t.name }}" hidden>
+      <legend>{{ t.display_name }} fields</legend>
+      {% for f in t.fields %}
+      <div class="field">
+        <label for="fld-{{ t.name }}-{{ f.label }}">{{ f.label }}{% if f.required %} <span aria-hidden="true">*</span>{% endif %}</label>
+        <p class="field-flags">
+          {% if f.required %}<span class="badge badge-required">Required</span>{% else %}<span class="badge badge-optional">Optional</span>{% endif %}
+          {% if f.kind == 'secret' %}
+          <span class="badge badge-kind-secret" title="Hidden from agent metadata and list pages. Agents with access can fetch the value only through the hub's controlled channels.">Secret</span>
+          {% else %}
+          <span class="badge badge-kind-plain" title="Agents with access can read this field and its description.">Plain</span>
+          {% endif %}
+        </p>
+        {% if f.description %}<p class="hint">{{ f.description }}</p>{% endif %}
+        {% if f.kind == 'secret' %}
+        <textarea id="fld-{{ t.name }}-{{ f.label }}" name="field__{{ t.name }}__{{ f.label }}" rows="3" autocomplete="off" spellcheck="false"></textarea>
+        {% if f.generate %}
+        <button type="button" class="btn btn-secondary btn-sm generate-btn" data-generate-target="#fld-{{ t.name }}-{{ f.label }}">Generate password</button>
+        {% endif %}
+        <label class="file-label" for="file-{{ t.name }}-{{ f.label }}">Or upload a file</label>
+        <input id="file-{{ t.name }}-{{ f.label }}" type="file" name="file__{{ t.name }}__{{ f.label }}">
+        {% else %}
+        <input id="fld-{{ t.name }}-{{ f.label }}" type="text" name="field__{{ t.name }}__{{ f.label }}" value="{{ f.default or '' }}" data-plain-field="true" data-field-label="{{ f.label }}">
+        <p class="secret-warning" data-warning-for="{{ t.name }}-{{ f.label }}" role="status" hidden>This plain field looks like it may contain a secret. Plain fields are visible to agents; use a secret field instead.</p>
+        {% endif %}
+        <label class="hint" for="desc-{{ t.name }}-{{ f.label }}">Description for {{ f.label }}</label>
+        <input id="desc-{{ t.name }}-{{ f.label }}" type="text" name="desc__{{ t.name }}__{{ f.label }}" value="{{ f.description or '' }}" placeholder="Field description for agents">
+      </div>
+      {% endfor %}
+      {% if t.name == 'other' or (duplicate and duplicate.type == t.name and duplicate.custom_fields) or (draft_custom_scope == 'typed' and draft_type == t.name) %}
+      {% set typed_custom = t.name != 'other' %}
+      {% set custom_rows = none %}
+      {% if draft_custom_scope == 'other' and t.name == 'other' and draft_custom is not none %}
+      {% set custom_rows = draft_custom %}
+      {% elif draft_custom_scope == 'typed' and draft_custom is not none %}
+      {% set custom_rows = draft_custom %}
+      {% elif duplicate and duplicate.type == t.name and duplicate.custom_fields %}
+      {% set custom_rows = duplicate.custom_fields %}
+      {% endif %}
+      {% call disclosures.disclosure("disc-entry-custom" if not typed_custom else "disc-entry-custom-typed", "Custom fields", force_open=(error or conflict), persist=not typed_custom, summary="Add secret or plain fields beyond the type defaults") %}
+      <div id="{{ 'custom-fields' if not typed_custom else 'custom-fields-typed' }}" class="custom-fields">
+        {% if custom_rows %}
+        {% for row in custom_rows %}{{ custom_row(row.label, row.kind, row.description) }}{% endfor %}
+        {% elif custom_rows is not none %}
+        {{ custom_row() }}
+        {% else %}
+        {% for i in range(2) %}{{ custom_row() }}{% endfor %}
+        {% endif %}
+        <button type="button" class="btn btn-secondary" data-add-custom-row>Add another custom field</button>
+      </div>
+      {% endcall %}
+      {% endif %}
+    </fieldset>
+    {% endfor %}
+    {% else %}
+    <fieldset class="fields-section">
+      <legend>{{ spec_display_name }} fields</legend>
+      <input type="hidden" name="field_order" id="field-order" value="">
+      {% for f in entry_fields %}
+      <div class="field" {% if f.id and f.label not in declared_required %}data-move-row data-custom-label="{{ f.label }}"{% endif %}>
+        <label for="edit-field-{{ loop.index }}">{{ f.label }}</label>
+        <p class="field-flags">
+          {% if f.label in declared_required and declared_required[f.label] %}<span class="badge badge-required">Required</span>{% elif f.label in declared_required %}<span class="badge badge-optional">Optional</span>{% else %}<span class="badge badge-optional">Custom</span>{% endif %}
+          {% if f.kind == 'secret' %}
+          <span class="badge badge-kind-secret" title="Hidden from agent metadata and list pages. Agents with access can fetch the value only through the hub's controlled channels.">Secret</span>
+          {% else %}
+          <span class="badge badge-kind-plain" title="Agents with access can read this field and its description.">Plain</span>
+          {% endif %}
+        </p>
+        {% if f.description %}<p class="hint">{{ f.description }}</p>{% endif %}
+        {% if f.kind == 'secret' %}
+        <textarea id="edit-field-{{ loop.index }}" name="field__edit__{{ f.label }}" rows="3" autocomplete="off" spellcheck="false" placeholder="Leave blank to keep the current value"></textarea>
+        {% if f.label not in generate_exempt %}
+        <button type="button" class="btn btn-secondary btn-sm generate-btn" data-generate-target="#edit-field-{{ loop.index }}">Generate password</button>
+        {% endif %}
+        {% if f.label in ('file', 'private_key') %}
+        <label class="file-label" for="edit-file-{{ loop.index }}">Or upload a file</label>
+        <input id="edit-file-{{ loop.index }}" type="file" name="file__edit__{{ f.label }}">
+        {% endif %}
+        {% else %}
+        <input id="edit-field-{{ loop.index }}" type="text" name="field__edit__{{ f.label }}" value="{% if f.value is bytes %}{{ f.value.decode('utf-8', 'replace') }}{% else %}{{ f.value or '' }}{% endif %}" data-plain-field="true" data-field-label="{{ f.label }}">
+        <p class="secret-warning" data-warning-for="edit-{{ loop.index }}" role="status" hidden>This plain field looks like it may contain a secret. Plain fields are visible to agents; use a secret field instead.</p>
+        {% endif %}
+        <label class="hint" for="edit-desc-{{ loop.index }}">Description for {{ f.label }}</label>
+        <input id="edit-desc-{{ loop.index }}" type="text" name="desc__edit__{{ f.label }}" value="{{ f.description }}" placeholder="Field description for agents">
+        <div class="field-row-actions">
+          <label class="checkbox remove-field"><input type="checkbox" name="remove_fields" value="{{ f.label }}"> Remove this field on save</label>
+          {% if f.id and f.label not in declared_required %}
+          <span class="field-order-controls">
+            <button type="button" class="btn btn-secondary btn-sm" data-move-field="up" aria-label="Move {{ f.label }} up"><span class="mdi mdi-arrow-up" aria-hidden="true"></span></button>
+            <button type="button" class="btn btn-secondary btn-sm" data-move-field="down" aria-label="Move {{ f.label }} down"><span class="mdi mdi-arrow-down" aria-hidden="true"></span></button>
+          </span>
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+      {% if entry.type == 'other' %}
+      {% call disclosures.disclosure("disc-entry-custom-edit", "Add custom fields", force_open=(error or conflict), persist=True, summary="Append secret or plain fields to this entry") %}
+      <div class="custom-fields">
+        {% if draft_custom %}
+        {% for row in draft_custom %}{{ custom_row(row.label, row.kind, row.description) }}{% endfor %}
+        {% else %}
+        {{ custom_row() }}
+        {% endif %}
+        <button type="button" class="btn btn-secondary" data-add-custom-row>Add another custom field</button>
+      </div>
+      {% endcall %}
+      {% endif %}
+    </fieldset>
+    {% endif %}
+  </section>
+  <section class="card entry-details">
+    <h2><span class="entry-step">02</span> Details</h2>
+    <div class="field">
+      <label for="name">Name</label>
+      <input id="name" name="name" type="text" value="{{ entry.name if entry else '' }}" required>
+    </div>
+    {% call disclosures.disclosure("disc-entry-details", "More details", force_open=(error or conflict), persist=True, summary="Aliases, description, usage notes and environment") %}
+    <div class="field">
+      <label for="aliases">Aliases</label>
+      <textarea id="aliases" name="aliases" rows="2">{{ entry.aliases|join('\n') if entry else '' }}</textarea>
+      <p class="hint">One per line or comma separated.</p>
+    </div>
+    <div class="field">
+      <label for="description">Description</label>
+      <textarea id="description" name="description" rows="2">{{ entry.description if entry else '' }}</textarea>
+    </div>
+    <div class="field">
+      <label for="usage_notes">Agent usage notes</label>
+      <textarea id="usage_notes" name="usage_notes" rows="3">{{ entry.usage_notes if entry else '' }}</textarea>
+      <p class="hint">Advice for agents, visible to allowed tokens. Usage notes are never permissions; access is controlled only by the use modes and allowed tokens below.</p>
+    </div>
+    <div class="field">
+      <label for="environment">Environment</label>
+      <select id="environment" name="environment">
+        <option value="">None</option>
+        {% for env in environments %}
+        <option value="{{ env }}" {% if entry and entry.environment == env %}selected{% endif %}>{{ env }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endcall %}
+  </section>
+  <section class="card form-stack">
+    <h2><span class="entry-step">03</span> Access</h2>
+    <fieldset>
+      <legend>Allowed use modes</legend>
+      <label class="checkbox"><input type="checkbox" name="modes" value="hub" data-mode="hub" {% if 'hub' in checked_modes %}checked{% endif %}> hub</label>
+      <label class="checkbox"><input type="checkbox" name="modes" value="fetch" data-mode="fetch" {% if 'fetch' in checked_modes %}checked{% endif %}> fetch</label>
+      <label class="checkbox"><input type="checkbox" name="modes" value="owner_only" data-mode="owner_only" {% if 'owner_only' in checked_modes %}checked{% endif %}> owner_only</label>
+      <p class="hint" id="mode-help">Hub lets agents request operations. Fetch allows one-time links. Owner-only blocks use and edits. Metadata and plain values stay hidden unless you enable discovery in Settings.</p>
+    </fieldset>
+    {% set active_token_count = tokens|rejectattr("revoked")|list|length %}
+    {% call disclosures.disclosure("disc-entry-access", "Agent token scope", force_open=(error or conflict), persist=True, count=active_token_count, summary=token_scope_summary) %}
+    <fieldset data-scope-group>
+      <legend>Which agent tokens may use this entry?</legend>
+      <label class="radio-option"><input type="radio" name="token_scope" value="selected_only" data-scope-radio {% if token_scope != 'all_active' %}checked{% endif %}> Only the agent tokens I select below</label>
+      <label class="radio-option"><input type="radio" name="token_scope" value="all_active" data-scope-radio {% if token_scope == 'all_active' %}checked{% endif %}> All active agent tokens — including ones I add later</label>
+      {% if has_token_limit %}
+      <input type="hidden" name="original_allowed_token_ids" value="{{ original_allowed_token_ids }}">
+      {% endif %}
+      <div data-scope-list="selected_only">
+        <fieldset id="entry-tokens">
+          <legend>Selected agent tokens</legend>
+          <p class="hint">Select none to keep every agent token out of this entry.</p>
+          {% if has_token_limit and not original_allowed_token_ids %}
+          <p class="hint">This entry is restricted to agent tokens that are all revoked. Saving other changes keeps that restriction; it is not widened.</p>
+          {% endif %}
+          {% for t in tokens if not t.revoked %}
+          <label class="checkbox"><input type="checkbox" name="allowed_token_ids" value="{{ t.id }}" {% if t.id in checked_token_ids %}checked{% endif %}> {{ t.name }}</label>
+          {% else %}
+          <p class="hint">No active tokens.</p>
+          {% endfor %}
+        </fieldset>
+      </div>
+    </fieldset>
+    {% endcall %}
+    <div class="access-preview-block" id="access-preview-block">
+      <button type="button" class="btn btn-secondary" data-preview-access="/entries/preview-access" data-preview-kind="entry" data-preview-target="#access-preview-result" {% if not is_edit and not selected_type %}disabled{% endif %}{% if is_edit %} data-entry-id="{{ entry.id }}" data-expected-revision="{{ entry.revision }}"{% endif %}>Check effective access</button>
+      <div id="access-preview-result" class="access-preview" aria-live="polite" hidden></div>
+    </div>
+  </section>
+  <div class="button-row sticky-actions">
+    <button type="submit" class="btn btn-primary">{% if is_edit %}Save changes{% elif duplicate %}Create entry from structure{% else %}Create entry{% endif %}</button>
+    <a class="btn btn-secondary" href="{% if is_edit %}/entries/{{ entry.id }}{% elif duplicate %}/entries/{{ duplicate.source_id }}{% else %}/entries{% endif %}">Cancel</a>
+  </div>
+</form>
+<div hidden id="entry-types-data">{{ catalog|tojson }}</div>
+<div hidden id="entry-form-state">{{ {"is_edit": is_edit, "entry_type": selected_type, "draft": (not is_edit) and (draft_type is not none or duplicate is not none)}|tojson }}</div>
+{% endblock %}

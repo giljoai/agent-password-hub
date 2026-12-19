@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="workflow wf-auth card">
+<h1>{% if recovered %}New recovery key{% else %}Your recovery key{% endif %}</h1>
+<div class="alert alert-warning" role="alert">
+  This recovery key is shown once. Store it offline now. It is not shown again and cannot be recovered later.
+</div>
+{% if recovered %}
+<p>The vault is now locked and all sessions ended. Sign in with your new password.</p>
+{% endif %}
+<div class="wf-divider">
+  <p class="label">Recovery key</p>
+  <pre id="recovery-key-value" class="mono-value secret-box">{{ recovery_key }}</pre>
+  <button type="button" class="btn btn-secondary" data-copy-target="#recovery-key-value">Copy recovery key</button>
+</div>
+<p class="button-row wf-divider">
+  <a class="btn btn-primary" href="/sign-in">Continue to sign in</a>
+  <a class="btn btn-secondary" href="/recover">Recover with a key</a>
+</p>
+</div>
+{% endblock %}

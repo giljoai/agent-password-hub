@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>Entries</h1>
+  <a class="btn btn-primary" href="/entries/new" data-drawer="quick-entry"><span class="mdi mdi-plus" aria-hidden="true"></span>Add entry</a>
+</div>
+{% if warnings %}
+<section class="alert alert-warning" aria-label="Link warnings">
+  <strong>{{ warning_count }} link-refused warning{% if warning_count != 1 %}s{% endif %}.</strong>
+  Recent refused one-time fetch links:
+  <ul class="warning-list">
+  {% for warning in warnings %}
+    <li>{{ warning.occurred_at|localtime }} · {{ warning.outcome }} · source {{ warning.source_address or 'unknown' }}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% set filtered = query or filter_type or filter_environment or include_retired %}
+<form method="get" action="/entries" class="search-bar entry-filters card" role="search">
+  <div class="field">
+  <label for="entry-search">Search entries</label>
+  <input id="entry-search" name="q" type="search" value="{{ query }}" data-table-filter="#entries-table" placeholder="Name, alias, type or environment">
+  </div>
+  <div class="field">
+  <label for="filter-type">Type</label>
+  <select id="filter-type" name="type">
+    <option value="">All types</option>
+    {% for t in entry_types %}
+    <option value="{{ t.name }}" {% if filter_type == t.name %}selected{% endif %}>{{ t.display_name }}</option>
+    {% endfor %}
+  </select>
+  </div>
+  <div class="field">
+  <label for="filter-environment">Environment</label>
+  <select id="filter-environment" name="environment">
+    <option value="">Any</option>
+    {% for env in environments %}
+    <option value="{{ env }}" {% if filter_environment == env %}selected{% endif %}>{{ env }}</option>
+    {% endfor %}
+  </select>
+  </div>
+  <label class="checkbox">
+    <input type="checkbox" name="include_retired" value="1" {% if include_retired %}checked{% endif %}>
+    Include retired
+  </label>
+  <div class="button-row">
+    <button type="submit" class="btn btn-secondary"><span class="mdi mdi-filter-outline" aria-hidden="true"></span>Filter</button>
+    <a class="btn btn-secondary" href="/entries">Reset</a>
+  </div>
+</form>
+<p id="entry-count" role="status">{{ entries|length }} {{ 'entry' if entries|length == 1 else 'entries' }}</p>
+<div class="table-wrap entry-results">
+<table id="entries-table" class="data-table" aria-label="Entries" {% if not entries %}hidden{% endif %}>
+  <thead>
+    <tr>
+      <th scope="col">Name</th>
+      <th scope="col">Type</th>
+      <th scope="col">Environment</th>
+      <th scope="col">Modes</th>
+      <th scope="col">Updated</th>
+      <th scope="col">Last used by</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for entry in entries %}
+    <tr data-search="{{ entry.search }}" {% if entry['state'] == 'retired' %}class="row-retired"{% endif %}>
+      <td><a href="/entries/{{ entry.id }}"><span class="mdi {{ 'mdi-archive-outline' if entry.state == 'retired' else 'mdi-key-outline' }}" aria-hidden="true"></span>{{ entry.name }}</a>{% if entry.state == 'retired' %} <span class="badge">retired</span>{% endif %}</td>
+      <td data-label="Type">{{ entry.type_display }}</td>
+      <td data-label="Environment">{{ entry.environment or '—' }}</td>
+      <td data-label="Modes"><span class="badge">{{ entry.modes }}</span></td>
+      <td data-label="Updated">{{ entry.updated_at|localtime }}</td>
+      <td data-label="Last used by">{{ entry.last_used_by_token or '—' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if entries or filtered %}
+<section class="entry-empty" id="entry-no-match" {% if entries %}hidden{% endif %}>
+  <span class="mdi mdi-magnify" aria-hidden="true"></span>
+  <h2>No matching entries</h2>
+  <p>Try a shorter search or change the filters.</p>
+  <a href="/entries" class="btn btn-secondary">Clear all filters</a>
+</section>
+{% else %}
+<section class="entry-empty">
+  <span class="mdi mdi-key-plus" aria-hidden="true"></span>
+  <h2>No entries yet.</h2>
+  <p>Choose a type to see which fields to fill in, or include retired entries above.</p>
+  <div class="button-row">
+      <a href="/entries/new" class="btn btn-secondary" data-drawer="quick-entry">Add the first entry</a>
+    <a href="/import" class="btn btn-secondary"><span class="mdi mdi-file-import-outline" aria-hidden="true"></span>Import from files</a>
+    <a href="/tokens" class="btn btn-secondary"><span class="mdi mdi-key-chain" aria-hidden="true"></span>Agent tokens</a>
+  </div>
+</section>
+{% endif %}
+</div>
+{% include "quick_entry.html" %}
+{% endblock %}

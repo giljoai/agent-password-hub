@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="workflow wf-auth card">
+<h1><span class="mdi mdi-lock-outline" aria-hidden="true"></span> Sign in <a class="help-link" href="/help#lock-vs-sign-out" aria-label="Help: signing in, lock and unlock"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/sign-in" class="form-stack">
+  <div class="field">
+    <label for="password">Owner password</label>
+    <input type="password" id="password" name="password" autocomplete="current-password" required>
+  </div>
+  <button type="submit" class="btn btn-primary">Sign in</button>
+</form>
+{% if keyfile_available %}
+<form method="post" action="/sign-in/keyfile" class="wf-divider form-stack">
+  <p>Unlock with the configured key file for unattended start.</p>
+  <button type="submit" class="btn btn-secondary">Unlock with key file</button>
+</form>
+{% endif %}
+<div class="wf-links"><a href="/recover">Use the recovery key</a></div>
+</div>
+{% endblock %}

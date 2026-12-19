@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="workflow">
+<div class="page-head">
+<div><h1 id="activity-heading">Activity</h1>
+<p class="page-intro">Activity shows identifiers and outcomes only. It never records values, command output or request bodies.</p></div>
+<form method="get" action="/activity" class="search-bar activity-filter" role="search" aria-label="Filter activity">
+  <div class="field">
+    <label for="activity-category">Category</label>
+    <select id="activity-category" name="category">
+      <option value="" {% if not category %}selected{% endif %}>All activity</option>
+      {% for c in categories %}
+      <option value="{{ c.name }}" {% if category == c.name %}selected{% endif %}>{{ c.label }} ({{ c.count }})</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="activity-outcome">Outcome</label>
+    <select id="activity-outcome" name="outcome">
+      <option value="" {% if not outcome %}selected{% endif %}>Any outcome</option>
+      {% for o in ['ok', 'denied', 'warning', 'revoked'] %}
+      <option value="{{ o }}" {% if outcome == o %}selected{% endif %}>{{ o }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="activity-limit">Rows</label>
+    <input id="activity-limit" name="limit" type="number" min="1" max="1000" value="{{ limit }}">
+  </div>
+  <div class="button-row">
+    <button type="submit" class="btn btn-secondary"><span class="mdi mdi-filter-outline" aria-hidden="true"></span>Filter</button>
+    <a class="btn btn-secondary" href="/activity">Reset</a>
+  </div>
+</form>
+</div>
+<p id="activity-count" class="hint" role="status">{{ events|length }} shown{% if filtered %} of {{ total_shown }} loaded{% endif %}{% if category %} · {{ category }}{% endif %}{% if outcome %} · outcome {{ outcome }}{% endif %}</p>
+{% if category == 'grants' %}
+<p class="hint">Permission changes show the permission name in the Field column: create_entry, update_entry_metadata, rotate_secret, request_retirement. Outcome <code>revoked</code> means the permission was turned off.</p>
+{% elif category == 'retirement' %}
+<p class="hint">Retirement requests are reviewed on the <a href="/retirement-requests">Retirement review</a> page.</p>
+{% elif category == 'maintenance' %}
+<p class="hint">Agent entry changes use write-only deposits for secret values; the deposited value is never recorded.</p>
+{% endif %}
+<div class="table-wrap wf-events" tabindex="0" role="region" aria-labelledby="activity-heading">
+<table class="data-table" id="activity-table">
+  <thead><tr>
+    <th scope="col">Time</th><th scope="col">Token</th><th scope="col">Entry</th><th scope="col">Field</th><th scope="col">Action</th><th scope="col">Outcome</th><th scope="col">Source address</th>
+  </tr></thead>
+  <tbody>
+  {% for e in events %}
+    <tr {% if e.action == 'link_refused' %}class="row-warning"{% elif e.outcome == 'revoked' or e.outcome == 'denied' %}class="row-denied"{% endif %}>
+      <td>{{ e.occurred_at|localtime }}</td>
+      <td>{{ e.token_name or '—' }}</td>
+      <td>{{ e.entry_name or '—' }}</td>
+      <td>{{ e.field or '—' }}</td>
+      <td><span class="activity-action">{{ e.action }}</span></td>
+      <td><span class="badge outcome-{{ e.outcome }}">{{ e.outcome }}</span></td>
+      <td>{{ e.source_address or '—' }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7">{% if filtered %}No activity matches these filters. <a href="/activity">Reset filters</a>.{% else %}No activity yet.{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+</div>
+{% endblock %}

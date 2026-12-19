@@ -1,0 +1,51 @@
+{# Effective-access matrix, shared by the saved views (tokens page, entry
+   detail) and the before-save preview fragments. Every row comes from the
+   hub's access policy function (password_hub.tokens.access_preview); this
+   template only presents its booleans and never computes access itself.
+   Rows carry names, states and booleans only — never a bearer token, a
+   stored value or a hash. #}
+{% macro access_matrix(rows, subject_heading, scope_note=None, create_entry_granted=None, empty_text="Nothing to show yet.") %}
+<div class="access-matrix">
+  {% if scope_note %}<p class="hint access-scope-note">{{ scope_note }}</p>{% endif %}
+  {% if rows %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Effective access">
+    <table class="data-table access-table">
+      <thead><tr>
+        <th scope="col">{{ subject_heading }}</th>
+        <th scope="col">State</th>
+        <th scope="col">Discover</th>
+        <th scope="col">Hub</th>
+        <th scope="col">Fetch</th>
+        <th scope="col">Entry maintenance</th>
+      </tr></thead>
+      <tbody>
+      {% for row in rows %}
+        {# Machine-readable hooks for verification: the row's subject id and
+           the exact core policy booleans for the pair. Ids and booleans
+           only — never a bearer, value or hash. #}
+        <tr {% if subject_heading == 'Token' %}data-token-id="{{ row.id }}"{% else %}data-entry-id="{{ row.id }}"{% endif %} data-access-json="{{ row.preview|tojson|forceescape }}">
+          <td data-label="{{ subject_heading }}">{{ row.name }}</td>
+          <td data-label="State"><span class="badge{% if row.state == 'active' %} wf-active{% endif %}">{{ row.state }}</span></td>
+          <td data-label="Discover">{% if row.discover %}<span class="badge wf-active">yes</span>{% else %}<span class="badge">no</span>{% endif %}</td>
+          <td data-label="Hub">{% if row.hub %}<span class="badge wf-active">yes</span>{% else %}<span class="badge">no</span>{% endif %}</td>
+          <td data-label="Fetch">{% if row.fetch %}<span class="badge wf-active">yes</span>{% else %}<span class="badge">no</span>{% endif %}</td>
+          <td data-label="Entry maintenance">
+            <div class="grant-list">
+            {% for g in row.grants if g.name != 'create_entry' %}
+              <span class="badge{% if g.granted and g.applicable %} wf-active{% endif %}">{{ g.label }}: {{ 'on' if g.granted else 'off' }}{% if g.granted and g.applicable is sameas false %} · not applicable here{% endif %}</span>
+            {% endfor %}
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="hint">{{ empty_text }}</p>
+  {% endif %}
+  {% if create_entry_granted is not none %}
+  <p class="hint access-create-note">Create entries grant: <span class="badge{% if create_entry_granted %} wf-active{% endif %}">{{ 'on' if create_entry_granted else 'off' }}</span>. This permission applies to new entries only.</p>
+  {% endif %}
+</div>
+{% endmacro %}

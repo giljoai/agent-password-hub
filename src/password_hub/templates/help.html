@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% import "disclosures.html" as disclosures %}
+{% block content %}
+<div class="workflow help-page">
+  <div class="page-head">
+    <div>
+      <h1><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span> Help</h1>
+      <p class="page-intro">Packaged offline documentation for this hub. It ships with the hub, loads no external assets, and shows the same content before setup, while locked and after signing in.</p>
+    </div>
+  </div>
+  <nav class="card help-toc" id="help-contents" aria-label="Help contents">
+    <h2>Contents</h2>
+    <ol>
+      {% for heading in help_toc %}
+      <li class="help-toc-level-{{ heading.level }}"><a href="#{{ heading.id }}">{{ heading.title }}</a></li>
+      {% endfor %}
+      <li><a href="#agent-setup-prompts">Setup and behavior prompts for every harness</a></li>
+      <li><a href="#maintenance-prompts">Maintenance workflow prompts</a></li>
+    </ol>
+  </nav>
+  <div class="card help-body">
+    {{ help_html|safe }}
+  </div>
+  <section class="card" id="agent-setup-prompts">
+    <h2><span class="mdi mdi-robot-outline" aria-hidden="true"></span> Setup and behavior prompts for every harness</h2>
+    <p class="hint">Fixed catalog text for each harness the hub supports. The prompts carry an endpoint placeholder (<code>https://&lt;owner-confirmed-host&gt;:&lt;port&gt;/mcp</code>) that you replace with the address you verified yourself. They never contain a token value, entry data or an address derived from this page — copy one into the harness, and pause where the prompt says to pause.</p>
+    {% for harness in harness_prompts %}
+    {% call disclosures.disclosure("help-harness-" ~ loop.index, harness.name, summary="Copyable setup prompt and optional behavior prompt") %}
+    <h3>Setup prompt</h3>
+    <pre id="help-harness-setup-{{ loop.index }}" class="mono-value">{{ harness.setup_prompt }}</pre>
+    <button type="button" class="btn btn-secondary" data-copy-target="#help-harness-setup-{{ loop.index }}">Copy setup prompt</button>
+    <h3>Behavior prompt (optional)</h3>
+    <pre id="help-harness-behavior-{{ loop.index }}" class="mono-value">{{ harness.behavior_prompt }}</pre>
+    <button type="button" class="btn btn-secondary" data-copy-target="#help-harness-behavior-{{ loop.index }}">Copy behavior prompt</button>
+    {% endcall %}
+    {% endfor %}
+  </section>
+  <section class="card" id="maintenance-prompts">
+    <h2><span class="mdi mdi-notebook-outline" aria-hidden="true"></span> Maintenance workflow prompts</h2>
+    <p class="hint">The six fixed workflows also offered in Settings → Maintenance prompts: backup, recovery, restart, upgrade, rollback and migration. Copy one into an agent harness you trust; every stop, replace and restart step waits for your explicit approval, and rehearsal belongs on the isolated test install.</p>
+    {% for prompt in maintenance_prompts %}
+    <div class="help-prompt-block">
+      <h3>{{ prompt.name }}</h3>
+      <pre id="help-maintenance-{{ loop.index }}" class="mono-value">{{ prompt.prompt }}</pre>
+      <button type="button" class="btn btn-secondary" data-copy-target="#help-maintenance-{{ loop.index }}">Copy {{ prompt.name }} prompt</button>
+    </div>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

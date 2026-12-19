@@ -1,0 +1,43 @@
+# compose.test.yml — isolated test install of GiljoAI Agent Password Hub.
+#
+# Use a fresh -p name and the same context throughout (docs/rehearsal.md).
+# Docker allocates a free loopback port. Read it with compose port hub 8443.
+
+services:
+  hub:
+    build: .
+    image: ${COMPOSE_PROJECT_NAME}-hub:rehearsal
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Loopback-only: the test hub is reachable from this machine only.
+      - "127.0.0.1::8443"
+    environment:
+      GPH_DB_PATH: /data/vault.db
+      GPH_HOST: 0.0.0.0
+      GPH_PORT: "8443"
+      GPH_INSECURE_MCP: "0"
+      GPH_SECURE_COOKIES: "1"
+      GPH_TLS_HOSTNAME: localhost
+      GPH_KEY_FILE_PATH: /keyfile/hub.key
+    volumes:
+      # Unique volume names keep test data fully separate from production.
+      - gph-test-data:/data
+      - gph-test-keyfile:/keyfile
+    networks:
+      - gph-test
+
+networks:
+  gph-test:
+    # Unique network keeps the test container off the default compose network.
+    internal: false
+
+volumes:
+  gph-test-data:
+  gph-test-keyfile:

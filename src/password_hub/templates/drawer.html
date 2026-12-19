@@ -1,0 +1,9 @@
+{% macro drawer(id, title, eyebrow) %}
+<dialog id="{{ id }}" class="drawer" aria-labelledby="{{ id }}-title">
+  <header>
+    <div><small>{{ eyebrow }}</small><h2 tabindex="-1" id="{{ id }}-title">{{ title }}</h2></div>
+    <button class="btn drawer-close" type="button" data-close aria-label="Close"><span class="mdi mdi-close" aria-hidden="true"></span></button>
+  </header>
+  <div class="drawer-content form-stack">{{ caller() }}</div>
+</dialog>
+{% endmacro %}
