@@ -49,7 +49,9 @@ sharing. One owner, one Linux container, one encrypted database.
 ```
 You:   Deploy to the staging server.
 Agent: I need the SSH password.
-You:   mucking around with various and inconsistent ways of getting the agent to read a secret/password/API key.  Often times refusing, never doing it the same way between harnesses.
+You:   mucking around with various and inconsistent ways of
+getting the agent to read a secret/password/API key.  
+Often times refusing, never doing it the same way between harnesses.
 Agent: Thanks. Connecting...
 ```
 
