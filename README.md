@@ -1,11 +1,14 @@
-# GiljoAI Agent Password Hub
+# Giljo Agent Password HUB
 
-A self-hosted, single-owner credential service for private LANs. One Linux
-container holds one encrypted database; each agent harness connects through
-one MCP configuration entry. The
-owner manages typed entries in a browser; agents discover entries by name and
-use permitted operations without anyone pasting a password, key or token into
-chat.
+Giljo Agent Password HUB (APH) is a credential hub for AI agents on your
+private network. It is not a personal password manager: it has no browser
+autofill, phone app or sharing. Agents find entries by name and use permitted
+operations without anyone pasting a password, key or token into chat.
+
+APH is self-hosted and has a single owner. One Linux container holds one
+encrypted database, and each agent harness connects through one MCP
+configuration entry. The website is for the owner: sign in, add entries, set
+permissions and copy agent setup instructions.
 
 Free and open source under the MIT license. Run it on your own computer or
 private LAN, modify it, and contribute improvements.
@@ -17,15 +20,15 @@ required beforehand. The source includes an [offline visual guide](docs/onboardi
 ## Paste this into your coding agent
 
 ```text
-Set up GiljoAI Agent Password Hub for me. Follow INSTALL_WITH_AI.md.
+Set up Giljo Agent Password HUB for me. Follow INSTALL_WITH_AI.md.
 Before any Docker command, confirm: create a new hub or connect to an existing hub?
 For a new hub: this computer only (default) or private LAN?
 Assume a bare machine. Detect my OS and harness. Handle prerequisites,
 installation, certificates and persistent client setup yourself. Propose one
 plan for my explicit approval. Pause only for genuine decisions, system
 authorization and private inputs. Never ask me to share a secret.
-When ready, guide me to Agent tokens → Connect an agent. Have me choose
-the harness I'm using, click Copy setup prompt and paste it here.
+When ready, guide me to Connected tools → Connect a tool. Have me choose
+the tool I'm using, click Copy setup prompt and paste it here.
 Wait for that prompt before guiding me back to Create agent token.
 Verify curl trust and a native search through my normal harness after restart.
 Don't give me a technical checklist. Finish with a short secret-free install report.
@@ -54,8 +57,8 @@ hub:
   prompt per harness (Claude Code, Codex, Antigravity, OpenCode, Hermes, Gemini
   CLI, Cursor, Windsurf, VS Code/Copilot, Cline, Roo Code and a generic MCP
   client), each replaceable only with the owner-confirmed hub address.
-- **Maintenance prompts** — backup, recovery, restart, upgrade, rollback and
-  migration, mirrored in Settings for signed-in owners.
+- **Maintenance texts** — backup, recovery, restart, upgrade, rollback and
+  migration, also in Settings → Maintenance for signed-in owners.
 
 The catalogs live in `src/password_hub/setup_prompts.py`,
 `src/password_hub/maintenance_prompts.py` and
@@ -83,8 +86,8 @@ each instruction and it cannot drift between the product and the docs.
    never runs this step.
 3. **Approve trust if needed.** The agent verifies the certificate and
    configures trust for the browser, the harness and its command-line tools.
-4. **Connect your usual harness.** Open **Agent tokens → Connect an agent**.
-   Choose the harness you're using, click **Copy setup prompt** and paste
+4. **Connect your usual tool.** Open **Connected tools → Connect a tool**.
+   Choose the tool you're using, click **Copy setup prompt** and paste
    the prompt into your agent's chat. Leave the panel open. When the agent
    asks, return to it and click **Create agent token** directly below
    **Copy setup prompt**. Enter the token privately. The agent verifies a search after a normal

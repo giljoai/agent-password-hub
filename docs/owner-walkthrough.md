@@ -1,18 +1,23 @@
 # Owner walkthrough — management website
 
-This is the owner walkthrough for the server-rendered management website of
-GiljoAI Agent Password Hub. The hub is a free community utility you run on your
-own computer or private LAN. All values below
-are synthetic. Never paste a real credential into this document or into a ticket.
+A tour of each page of the Giljo Agent Password HUB website, for the owner.
+The hub is a free community tool that you run on your own computer or
+private LAN. All values below are made up. Never paste a real credential into
+this document or into a ticket.
 
-Security limit, every time: the goal is preventing accidental disclosure in chats,
-transcripts and logs. The design does not protect against a malicious agent with
-shell access or a compromised endpoint.
+The security limit, every time: the hub stops secrets from leaking by
+accident into chats, transcripts and logs. It does not protect against a
+harmful agent that can run commands on your computer, or against a computer
+that somebody else controls.
 
-## 1. Start the hub on loopback (first run)
+The side menu has five places: **Entries**, **Connected tools**, **Activity**,
+and at the bottom **Settings** and **Help**. On a phone they are a bar at the
+bottom. The top bar shows "Hub open", **Lock** and **Sign out**.
 
-From the repository root, start the full app on loopback with plain HTTP for local
-use (cookies are not `Secure` when `GPH_SECURE_COOKIES=0`):
+## 1. Start the hub on this computer (first start)
+
+From the repository root, start the app on this computer only, with plain
+HTTP for local use (cookies are not `Secure` when `GPH_SECURE_COOKIES=0`):
 
 ```bash
 mkdir -p data
@@ -21,342 +26,339 @@ PYTHONPATH=src GPH_DB_PATH=data/vault.db GPH_SECURE_COOKIES=0 \
   --host 127.0.0.1 --port 8080
 ```
 
-Open `http://127.0.0.1:8080/` in a browser on the hub host. When no database exists
-the root redirects to `/setup`.
+Open `http://127.0.0.1:8080/` in a browser on the hub computer. With no data
+yet, the hub opens `/setup`.
 
-1. Enter a synthetic owner password (for example `correct horse battery staple`).
-2. Tick **I understand the recovery key is shown once and I will store it offline.**
-3. Select **Create hub**. The page shows the recovery key once at `/setup`
-   (response is the once-only "Your recovery key" screen with a Copy button).
-4. Copy the recovery key to an offline store now; it is not shown again.
-5. Select **Continue to sign in**, enter the password and select **Sign in**. You
-   land on `/entries`.
+1. **Set up your hub:** type a made-up owner password (for example
+   `correct horse battery staple`) under **Choose an owner password** and again
+   under **Type it again**. Choose **Next: your recovery key**.
+2. **Save your recovery key:** the key shows one time, with **Copy**. Store it
+   outside the hub now.
+3. Tick **I stored the recovery key outside the hub** and choose **Finish and
+   sign in**. The button works only after the tick.
+4. Sign in with the password. You land on **Entries**.
 
-First-run setup is loopback-only. Opening `/setup` from another host shows "First-run
-setup is only allowed from the server's loopback address" and posting it from a
-non-loopback address returns HTTP 403.
+Setup works only on the hub computer itself. From another computer, `/setup`
+says so, and a setup request from another address gets HTTP 403.
 
-## 2. Sign-in, lock, sign out and recovery
+## 2. Sign in, lock, sign out and recovery
 
-- Sign in: `/sign-in` with the owner password. Too many attempts return a rate-limit
-  message; wait a minute.
-- Lock: the **Lock** button in the top bar posts `/lock`, ends the session and locks
-  the vault (`/sign-in`). The vault is locked on restart by default.
-- Sign out: the **Sign out** button posts `/logout`; the vault stays unlocked in the
-  running process, the session ends.
-- Key-file unlock: when `GPH_KEY_FILE_PATH` points to an existing key file (or the
-  key file was enabled from settings), `/sign-in` shows **Unlock with key file**.
-  This is the opt-in unattended-start route; see section 11.
-- Recovery: open `/recover` (also linked from sign-in). Enter the recovery key and a
-  new owner password, select **Recover hub**. The page shows a new recovery key once,
-  the vault is locked and all sessions end. Sign in with the new password. Existing
-  entries and agent tokens are kept.
+- **Sign in** (`/sign-in`): one field and one button. A wrong password says how
+  many tries are left this minute. After too many, wait one minute.
+- **Lock** (top bar, posts `/lock`): closes the hub at once and ends every
+  browser session. Tools cannot use it until you sign in. While "open by
+  itself at start" is on, the button's tooltip says that a restart opens the
+  hub again.
+- **Sign out** (posts `/logout`): ends this browser only. The hub stays open
+  for tools and other browsers.
+- **Restart:** signs out every browser. By default the hub stays locked until
+  you sign in. With "open by itself at start" on, the hub opens for tools at
+  start, but it never signs anyone in (see section 9).
+- If sign-in says that another program is using the data, the password was not
+  refused. Wait a moment and try again.
+- If sign-in says that an earlier restore did not finish, see
+  [the quickstart](quickstart.md#a-restore-that-did-not-finish).
+- **Lost the password? Use the recovery key** (`/recover`): type the recovery
+  key and a new password two times, then choose **Next: your new recovery
+  key**. The page shows a new recovery key one time, with the same "I stored
+  it" tick. The old key stops working, everybody is signed out, and your
+  entries and tools stay.
 
-## 3. Entries list and search
+## 3. Entries
 
-`/entries` is the home page after sign-in. It lists name, type, environment, allowed
-modes, updated time and last-used token. It never renders a secret value.
+**Entries** (`/entries`) is the first page after sign-in. Each row shows the
+name, the type, who can use it (with the tools' logos) and when it was last
+changed. It never shows a secret value.
 
-- **Search entries** filters the table as you type (name, aliases, description,
-  usage notes, type, environment); the Filter button submits the same query to the
-  server.
-- **Type** and **Environment** dropdowns filter by type and by
-  `production` / `sandbox` / `test` / `lab`.
-- **Include retired** shows retired entries with a retired badge.
-- A yellow banner at the top lists recent refused one-time fetch links
-  (`link_refused` activity: time, outcome, source address). Full history is on
-  `/activity`.
+- **Search** looks in names, other names, descriptions, notes, type and where
+  it is used.
+- The filters: type, **who can use it** (No tools, Chosen tools, All tools) and
+  **where it is used** (production, sandbox, test, lab). A change applies at
+  once.
+- Pages of 10, 25, 50 or 100 rows, with **Previous** and **Next**.
+- **Import from files** starts the import (section 10).
+- Retired entries are not in this list. They are in **Settings → Retired
+  entries**.
 
-## 4. Add an entry of each of the 9 types
+## 4. Add an entry
 
-Select **Add entry** (`/entries/new`). Pick a type from the **Entry type** dropdown
-first. The form then shows that type's fields, guidance text and default use modes;
-other type field groups stay hidden and disabled.
+Choose **Add entry** (`/entries/new`).
 
-Fill **Name**, optional aliases (one per line or comma separated), description,
-agent usage notes, environment, **Allowed use modes** (`hub`, `fetch`,
-`owner_only`; `owner_only` is exclusive) and optional **Allowed agent tokens**
-(unchecked means all active tokens). Secret fields can take pasted text or a file
-upload. Plain fields whose value looks like a secret show an inline warning and save
-with a warning banner; move such values to a secret field.
+1. **Type:** choose one of the type tiles. The form then shows that type's
+   fields, hints and default use.
+2. **Name**, and an optional description.
+3. **Who can use it:**
+   - **No tools** — no connected tool can use it. The safest start, and the
+     default.
+   - **All tools** (marked risky) — each tool that may use all entries, also
+     tools you connect later.
+   - **Chosen tools** — tick each tool. A tool with a fixed entry list gets this
+     entry added to its list.
+4. **How they use it:** **Through the hub** (the hub uses the secret for the
+   tool) and/or **With a one-time link**. Website logins, recovery codes and
+   secure notes are for you only and offer neither.
+5. The secret, then **More fields (optional)**: other names, notes for agents,
+   where it is used, and your own extra fields (**Add one more field**).
+6. **Check the real access** shows which tools will really reach the entry,
+   without saving.
+7. **Make one.** You land on the entry page. A new SSH entry without a key gets
+   a new key at once, and opens on its connection card.
 
-Type drill (synthetic values):
+**Or let an agent prepare it for you** lists tools that may create entries.
+Copy the request into that tool's chat; you give the secret in private
+through a one-time link.
 
-1. **SSH access** (`ssh_access`) — host `host.example.test`, port `22`, username
-   `deploy`, private key: paste `SYNTH_SSH_KEY_PLACEHOLDER` or leave it for Generate
-   key on the detail page. Guidance: "SSH passwords are not supported. Use a key."
-   Default mode: `hub`.
-2. **Sudo / Linux admin** (`sudo_linux_admin`) — machine `host.example.test`,
-   account `deploy`, password `SYNTH_SUDO_PASSWORD`. Guidance suggests a narrow
-   passwordless sudo rule. Default mode: `hub`. Link the SSH entry on the detail
-   page (section 5b).
-3. **API key or token** (`api_key_or_token`) — service `Synthetic API`, base URL
-   `https://api.example.test`, token `SYNTH_API_TOKEN`, attach mode `bearer` (or
-   `basic` / `header` / `query`). Default modes: `hub`, `fetch`.
-4. **Database** (`database`) — host `db.example.test`, port `5432`, database
-   `synthetic`, username `app`, password `SYNTH_DB_PASSWORD`. Default: `fetch`.
-5. **File credential** (`file_credential`) — secret `file`: upload a synthetic JSON
-   file or paste `{"synthetic": true}`; description `Synthetic certificate`.
-   Default: `fetch`.
-6. **Website login** (`website_login`) — URL `https://login.example.test`,
-   username `owner`, password `SYNTH_LOGIN_PASSWORD`. Guidance: agents cannot type
-   this without seeing it; browser use is a later release; prefer an API token.
-   Default: `owner_only` (all modes unchecked).
-7. **Recovery codes** (`recovery_codes`) — codes (multi-line secret). Guidance: "For
-   you only. Hidden from agents." Default: `owner_only`.
-8. **Secure note** (`secure_note`) — note (secret text). Default: `owner_only`.
-9. **Other** (`other`) — fill any custom rows (label, kind secret/plain, value,
-   description); **Add another custom field** adds more rows. Default: `fetch`.
+If a save fails, the form keeps the name, description, other names, notes
+and where it is used. It never keeps a secret you typed.
 
-Select **Create entry**. You land on the entry detail page.
+The nine types, with made-up values:
 
-## 5. SSH entry: Generate key, Import key, Test connection, host key
+1. **SSH access** — host `host.example.test`, port `22`, user `deploy`. SSH
+   passwords are not supported; use a key. Default: through the hub.
+2. **Sudo / Linux admin** — machine, account and sudo password. Link it to an SSH
+   entry on its entry page. Default: through the hub.
+3. **API key or token** — address of the service `https://api.example.test`,
+   token, and how the key is sent (`bearer`, `basic`, `header` or `query`).
+   Default: through the hub and with a one-time link.
+4. **Database** — host, port, database, user name and password. Default: with a
+   one-time link.
+5. **File credential** — a file, uploaded or pasted. Default: with a one-time
+   link.
+6. **Website login** — for you only.
+7. **Recovery codes** — for you only.
+8. **Secure note** — for you only.
+9. **Other** — your own fields; each one is secret or plain. Default: with a
+   one-time link.
 
-Open an `ssh_access` entry detail page (`/entries/<id>`).
+## 5. One entry
 
-- **Generate key** calls `POST /api/v1/entries/<id>/ssh/generate-key` with the
-  current revision. The hub creates an Ed25519 key pair, stores the private key as a
-  secret and shows the public key and fingerprint only. A copyable agent instruction
-  ("Add this public key to the authorized keys for user deploy ...") and **Copy
-  public key** / **Copy agent instruction** buttons appear. Follow the numbered
-  Setup guide: generate or import a key, add the public key to the account on the
-  server, then Test connection.
-- **Import key** takes a private key pasted into the textarea or chosen with the file
-  picker and calls `POST /api/v1/entries/<id>/ssh/import-key`. Passphrase-protected
-  keys are refused with an explanation; malformed keys are refused.
-- **Test connection** calls `POST /api/v1/entries/<id>/ssh/test-connection`. It
-  connects with key-only auth, runs `true` and pins the server host key, showing
-  "Verified at ... · host key ...".
-- **Refresh host key status** calls `GET /api/v1/entries/<id>/ssh/host-key` and
-  prints the JSON status. The detail page header shows whether a host key is pinned
-  with its fingerprint and verification time.
-- Host-key acceptance: if a later connection presents a different host key, the hub
-  refuses with `HOST_KEY_CHANGED` and records it as pending. The detail page shows a
-  warning with the pending fingerprint and **Accept new host key**
-  (`POST /api/v1/entries/<id>/ssh/accept-host-key`). Review the fingerprint out of
-  band before accepting.
-- **SSH operation settings**: tick **Allow sudo** and optionally enter a sudo
-  password (sent on channel stdin, never in the command line; blank keeps the
-  current value), then **Save SSH settings**
-  (`PATCH /api/v1/entries/<id>/ssh-settings`).
-- **Run an owner SSH command**: command plus optional **Run with sudo** submits
-  `POST /api/v1/entries/<id>/ssh-run` and prints JSON `{exit_code, stdout, stderr,
-  truncated}`. `ssh_run` requires a pinned host key; run Test connection first.
-- Command templates for bash and PowerShell are shown and copyable. Fetch templates
-  (`curl -fsS LINK | ssh-add -t 300 -`) apply only if you enable `fetch` on this
-  entry.
+The entry page (`/entries/<id>`) is a set of cards. Each card shows its facts,
+and **Change** opens it for editing in place. Each save carries the revision
+the page was loaded with; if somebody changed the entry in the meantime, the
+hub refuses the save (HTTP 409) and changes nothing. Open it again and check.
 
-### 5b. Sudo / Linux admin linked entry
+- **Name** and **Description**, at the top, each with a pencil.
+- **Who can use it:** No tools, Chosen tools or All tools, the logos of the
+  tools, and **How they use it**. **Check the real access for every tool**
+  shows what the hub really allows.
+- **Secret:** the value hidden, with **Reveal**, **Copy** and **Older versions**.
+  - **Reveal** may ask for your password again (after 300 seconds by default),
+    then shows the value and hides it again after 120 seconds. The value never
+    shows in the page source, the address or a list.
+  - **Older versions** lists the last 10 secret values, each hidden until you
+    choose to see it, with a button to bring that version back.
+  - **Save new secret** replaces the value.
+- **Connection** (SSH and API entries), see sections 5a and 5b.
+- **Details:** other names, notes for agents, where it is used and your extra
+  fields. **See all details** opens the full list; you can remove a field there.
+- **New entry like this** starts a new entry with the same fields and no values.
+- **Retire entry** hides the entry from every tool. A retired entry opens from
+  **Settings → Retired entries** and shows **Bring back** and **Delete for good**.
+- If a tool asked to retire the entry, a card links to the retirement review.
 
-On a `sudo_linux_admin` detail page, **Sudo / Linux admin** shows a **Linked SSH
-access entry** dropdown listing active `ssh_access` entries. Pick one and select
-**Save link** (`PATCH /api/v1/entries/<id>/ssh-settings` with `linked_ssh_entry`);
-the choice is stored as the `machine` plain field. If no active SSH entry exists,
-create one first.
+### 5a. SSH entry
 
-## 6. API entry: settings, allow writes, call runner
+- **Generate key** makes an Ed25519 key pair. The hub keeps the private key as
+  a secret and shows only the public key and its fingerprint, with **Copy
+  public key** and a text for an agent that adds it to the server. The
+  **Setup guide** lists the steps: make or import a key, put the public key on
+  the server, test the connection.
+- **Import an existing private key** takes a pasted key or a key file. A key
+  with a passphrase, or a broken key, is refused with a reason.
+- **Test connection** signs in with the key only, runs `true` and remembers the
+  server's key.
+- If the server's key changes later, the hub refuses with `HOST_KEY_CHANGED`
+  and shows the new fingerprint with **Accept new host key**. Check that
+  fingerprint another way before you accept it.
+- **Allow sudo**, with an optional sudo password (sent on stdin, never on the
+  command line), saved with **Save SSH settings**.
+- **Run command**, with an optional **Run with sudo**, runs one command and
+  shows the exit code and output. It needs a remembered server key, so test
+  the connection first.
+- A **Sudo / Linux admin** entry has **Linked SSH access entry**: choose an SSH
+  entry and **Save link**.
 
-On an `api_key_or_token` detail page, **API settings** saves to
-`PATCH /api/v1/entries/<id>/api-settings`:
+### 5b. API entry
 
-- **Base URL** — only this scheme/host may ever receive the token; redirects are not
-  followed.
-- **Attach mode** — `bearer`, `basic`, `header` or `query`. Choosing `query` shows a
-  warning that query parameters can appear in server logs and browser history.
-- **Custom header name** / **Header prefix** (header mode), **Query parameter name**
-  (query mode, default `api_key`), **Basic auth username** (basic mode).
-- **Allow writes (non-GET/HEAD)** checkbox — off by default; non-GET/HEAD calls are
-  refused with `WRITES_NOT_ALLOWED` while off.
+- **Address of the service:** only this address ever gets the key. The hub does
+  not follow redirects.
+- **How the key is sent:** `bearer`, `basic`, `header` or `query`. With `query`
+  the page warns that the address can show up in server logs and browser
+  history. Header mode has **Header name** and **Text before the key**; query
+  mode has **Name in the web address**; basic mode has **User name**.
+- **Allow writes:** off by default. While it is off, anything other than a
+  read (GET or HEAD) is refused with `WRITES_NOT_ALLOWED`.
+- **Send API call** sends one test call (method, path, query, headers, body)
+  and shows the answer with the entry's secret values blanked out.
 
-**Owner API call runner** calls `POST /api/v1/entries/<id>/api-call` with optional
-secret field, method (default `GET`), path (default `/`), JSON query, JSON headers
-and body. Results show `{status, headers, body, truncated}` with entry secret values
-redacted.
+## 6. Connected tools
 
-## 7. Reveal, copy, version history and restore
+A tool is the AI program you work in, such as Claude Code, Codex or Cursor.
+**Connected tools** (`/tokens`) lists each one with its logo, name, how many
+entries it may use, its end date and when it was last used. The tabs
+**Active**, **Ended** and **Stopped** filter the list.
 
-On any entry detail page, secret fields show an empty box with **Reveal**, **Copy**
-and **Version history**.
+### Connect a tool (five steps)
 
-- **Reveal** calls `POST /api/v1/entries/<id>/reveal`. If the session needs fresh
-  authentication (default 300 seconds), a **Confirm your password** dialog appears
-  and calls `POST /api/v1/auth/reauth`; then the value is displayed. Revealed secret
-  text is cleared again after 120 seconds. The value never appears in the page
-  source, URL or list pages.
-- **Copy** copies the currently displayed value (plain fields can be copied without
-  Reveal).
-- **Version history** calls `GET /api/v1/entries/<id>/versions?field=<label>` and
-  lists previous secret versions (last 10). Each row has **Show** (hidden until
-  chosen) and **Restore this version**
-  (`POST /api/v1/entries/<id>/versions/restore` with the entry's current revision).
-  The page reloads after restore.
+**Connect a tool** opens a panel. The step bar sits at the same place on
+each step, right under the panel's title line. The X closes the panel.
 
-## 8. Edit, stale-edit conflict, retire and reactivate
+1. **Choose:** pick your tool.
+2. **Prepare:** **Copy setup prompt** and paste it into your tool's chat. The
+   eye button shows the text first. Leave the panel open. When the tool asks,
+   come back and choose **Create agent token**.
+3. **Access:** the tool's logo and name, **Token name**, **When does it end?**
+   (30 days by default, 90 days or Never) and **Which entries can it use?**
+   (only entries you choose, which is the default and starts empty, or all
+   entries including future ones). **Extra permissions** all start off.
+   **Check effective access** shows what the tool will really reach. Then
+   **Create token**.
+4. **Token:** the token shows one time (the hub keeps only a hash of it).
+   **Copy token**, and paste it only into the private place your tool prepared,
+   never into a chat. **Where does it go?** shows the settings for your tool.
+   Tick **I've saved the token privately** and choose **Continue**.
+   **Discard & revoke** throws the token away. The X asks first if you did
+   not tick the box, because the token never shows again.
+5. **Check:** restart the tool (a normal restart) and ask it to search the hub.
+   The optional usage rules teach the tool how to handle secrets.
 
-- **Edit** (`/entries/<id>/edit`) changes metadata, plain fields and secret fields
-  (leave a secret blank to keep its current value; upload replaces a file field).
-  The type is fixed at creation and shown disabled. Remove a field with its
-  **Remove this field on save** checkbox.
-- Each edit form carries the revision it was loaded with. An incorrect revision
-  returns HTTP 409 with **wrong revision: the current revision is N**. Nothing is
-  overwritten. The form reloads with the current revision so you can review it.
-- **Retire entry** (confirmation dialog) posts `/entries/<id>/retire`; the entry
-  becomes retired and agents no longer see it. On a retired entry the button becomes
-  **Reactivate entry** (`/entries/<id>/reactivate`).
+### One tool
 
-## 9. Agent tokens, entry permissions and MCP snippets
+Open a tool from the list (`/tokens/<id>`):
 
-Open **Agent tokens → Connect an agent** and choose the harness you're
-working in. Click **Copy setup prompt**, paste it into your agent's chat
-and leave the panel open. When the agent asks, return to that panel and
-click **Create agent token** directly below **Copy setup prompt**.
+- **Name**, with **Change**.
+- **Which entries it can interact with:** all entries or chosen entries. When
+  you take an entry out, any unused one-time link for it is deleted.
+- **Its end date:** Never, 30 days from now or 90 days from now. After the end
+  the hub refuses the tool and the tool says so; choose a new date here and the
+  tool keeps the same token.
+- **What it may do:** the extra permissions, each off until you turn it on.
+  The change applies to the tool's very next call and shows on Activity.
+  - **Create entries** (`create_entry`): the tool gets a one-time, write-only
+    link to make a new entry.
+  - **Update entry metadata** (`update_entry_metadata`): other names,
+    description, notes and last known IP only. Addresses, keys, use, tool lists
+    and secrets stay yours.
+  - **Rotate secrets** (`rotate_secret`): replace one secret through a one-time,
+    write-only link. The tool never reads the value.
+  - **Request retirement** (`request_retirement`): ask you to retire an entry.
+    Nothing changes until you approve (section 8).
+- **Check the real access for every entry.**
+- **Setup text** for this tool again.
+- **Stop this tool** ends its token at once. A stopped tool cannot come back.
 
-1. Review **Token name**. **Only entries I select** is the default; leaving
-   it empty grants access to no entries.
-   **All eligible entries, including future ones** also covers entries created later, subject to each
-   entry's token restriction. Select **Check effective access** to see what the
-   proposed token can discover, use, and maintain. On an entry's create or edit
-   form, the same preview shows which tokens can access that entry. The preview
-   does not save changes or show stored values.
-   You can also tick any of the four
-   **Entry maintenance permissions** under that fieldset. Every permission is off
-   by default and each one is independent:
-   - **Create entries** (`create_entry`) — the agent can ask for a one-time
-     write-only deposit link to create a new typed entry.
-   - **Update entry metadata** (`update_entry_metadata`) — edit aliases, description,
-     usage notes and last-known IP only; routing fields, pins, modes, allowed tokens
-     and secrets stay owner-only.
-   - **Rotate secrets** (`rotate_secret`) — replace one secret field value through a
-     one-time write-only deposit; the agent never reads the value.
-   - **Request retirement** (`request_retirement`) — ask you to retire an entry; the
-     entry stays active until you approve (see section 10b).
-2. Select **Create token**. The new-token card shows the raw token once (stored only
-   as a hash) with **Copy token**, the permissions granted for this token, plus
-   configuration examples for **Hermes**, **Claude Code**, **Codex**, **OpenCode**
-   and **Antigravity**. Enter the token once in the private window prepared by
-   the agent. The OpenCode pairing helper requests consent for unencrypted
-   account-only storage and a shared service restart. The agent enables one
-   connection after trust and credentials are ready, then verifies curl trust and a search
-   after a normal restart. Reloading `/tokens` never shows the raw token again.
-3. **Existing tokens** lists name, entry-limit count, created, last used, status and
-   a **Permissions** column with one toggle button per permission (`Name: on` /
-   `Name: off`, `aria-pressed` reflects the state). Select a toggle to grant or
-   revoke that single permission (`POST /tokens/<id>/grants`); the action takes
-   effect on the agent's very next MCP call and is recorded as `grant_updated` in
-   Activity. Revoked tokens show their permissions read-only and cannot be changed.
-   **Revoke** (with confirmation) posts `/tokens/<id>/revoke`; harnesses using that
-   token stop working.
-4. How the agent uses a granted permission:
-   - `create_entry` and `rotate_secret` return a short-lived single-use
-     **write-only deposit URL** (`/deposit/<ticket>`). Secret values go in that
-     deposit's request body once and are never returned in tool results; the
-     ticket is bound to the token, source address, action, target and revision.
-     Reposting, expiry, a revoked token or a revoked grant returns a uniform 410
-     and is audited as `deposit_refused`.
-   - `update_entry_metadata` changes only the allowlisted metadata and requires the
-     entry's current revision; a stale revision is refused with `CONFLICT`.
-   - `request_retirement` creates a pending request; nothing is retired until you
-     approve it.
-5. If a permission is revoked while a deposit ticket is still unspent, the ticket
-   is invalidated permanently: granting the permission again does not revive it.
+How the write-only links work: `create_entry` and `rotate_secret` return a
+short-lived, single-use link (`/deposit/<ticket>`). The secret goes into that
+link one time and never comes back in a tool result. The link is tied to the
+token, the address, the action, the entry and its revision. A reused, ended,
+stopped or no-longer-allowed link gets the same HTTP 410 and shows on Activity
+as refused. If you turn a permission off while a link is still unused, that link
+never works again, even if you turn the permission back on.
 
-## 10. Activity and link-refused warnings
+## 7. Activity
 
-`/activity` shows time, token, entry, field, action, outcome and source address
-only; values, command output and request bodies are never recorded. Use the
-**Category** and **Outcome** filters (plus **Rows**, 1–1000) and select **Filter**
-to narrow the table:
+**Activity** (`/activity`) shows what tools did and what the hub said no to,
+in plain words, such as "Connected a tool" or "A one-time link was refused".
+It never shows a secret, a command's output or what a service sent back.
 
-- **Permission changes** (`category=grants`, action `grant_updated`) — permission
-  granted (`ok`) or revoked (`revoked`); the permission name is in the **Field**
-  column.
-- **Deposits and secret writes** (`deposit_issued`, `deposit_redeemed`,
-  `deposit_refused`).
-- **Agent entry changes** (`create_entry`, `update_entry_metadata`,
-  `rotate_secret`) — success shown as `ok`, refusals as `denied`.
-- **Retirement requests** (`retirement_requested`, `retirement_approved`,
-  `retirement_rejected`).
-- **Tokens** (`token_created`, `token_revoked`), **Agent access** (`search`, `get`,
-  `call_api`, `ssh_run`, `use_secret`) and **One-time links** (`link_issued`,
-  `link_redeemed`, `link_refused`).
+- **When**, **Who**, **Entry**, **What happened** and **Result**. Under each
+  line, in small grey print, is the exact record (action, field, result,
+  address).
+- **Result:** green "Done", orange "Needs a look", red "Refused", or a faded
+  "Turned off" when a permission was turned off.
+- **Search** by tool or entry, a kind filter (what tools may do, private links
+  for new secrets, changes made by tools, retirement requests, connected tools,
+  use of entries, one-time links) and **Only what needs a look**, which keeps
+  only orange and red rows.
+- Pages of 25, 50 or 100 rows. On a phone each row is a small card.
 
-`denied` and `revoked` rows are highlighted. `link_refused` rows are highlighted
-and also summarized in the warnings banner on `/entries`. Actions also include
-token creation/use, reveal, edits, import, SSH key generate/import, Test
-connection, host-key acceptance, `call_api` and `ssh_run`.
+## 8. Retirement review
 
-## 10b. Retirement review queue
+A tool with **Request retirement** can ask you to retire an entry. The request
+waits in **Settings → Retirement requests** (`/retirement-requests`), and the
+entry page shows it too.
 
-Agents holding `request_retirement` ask for an entry to be retired; the request
-waits for you at `/retirement-requests` (also linked from the **Retirement**
-navigation item). The entry detail page lists pending requests targeted at that
-entry.
+- Each request shows the tool and its address, the entry and its revision, the
+  time and the tool's reason.
+- **Approve retirement** retires the entry. **Reject request** keeps it. Both
+  take an optional note.
+- Approval is strict. If the entry changed after the request, is no longer
+  active, or the tool was stopped, has ended or lost the permission, the request
+  is marked stale, **Approve** is off, and a forced approval gets HTTP 409 with
+  nothing changed. Rejecting always works.
 
-- Each request card shows the requester (`token_name`, source IP), the target
-  entry and its recorded revision, the request time and the agent's reason.
-- **Approve retirement** retires the entry (agents no longer see it; you can
-  reactivate it later from the entry page) and marks the request `approved`.
-- **Reject request** keeps the entry active and marks the request `rejected`.
-  Both accept an optional note (`POST /retirement-requests/<id>/approve|reject`,
-  CSRF-protected).
-- **Stale requests**: approval is strict. If the entry was edited after the
-  request was filed (revision changed), is no longer active, or the requesting
-  token was revoked or lost the `request_retirement` permission, the card shows a
-  **stale** badge and an explanation, **Approve** is disabled, and a forced
-  approval POST returns HTTP 409 with "Stale request conflict: … Nothing was
-  changed; the entry stays active and the request stays pending." Rejecting a
-  stale request always works.
+## 9. Settings
 
-## 11. Settings
+**Settings** (`/settings`) shows one topic at a time. The list on the left
+shows the state of each topic; on a phone the list comes first.
 
-`/settings` covers:
+- **Backup:** the nightly backup (on only when the install sets
+  `GPH_BACKUP_HOST_DIR`; the website cannot choose a folder), the last good
+  backup, the folder, the last error and the next time. **Back up now** makes
+  one at once. If the folder does not look like the one used before, you
+  confirm it first. Every page warns when the last good backup is older than
+  48 hours. **Download encrypted backup** saves `giljo-aph-backup.gphbackup`
+  (it may ask for your password again). **Restore backup** takes the file, the
+  backup's password or recovery key and a clear yes; it locks the hub and ends
+  every session. A wrong key or broken file leaves your data as it was. See
+  [the quickstart](quickstart.md#automatic-backup).
+- **Start of the hub:** **Open the vault by itself when the hub starts** (off by
+  default) and the key-file path.
+  - It shows what happened at the last start. An automatic opening shows on
+    Activity as "Opened the hub", with "automatic start (key file)" in the
+    small print.
+  - On writes the key file (mode 0600). Off deletes it. A new path writes the
+    new file and deletes the old one.
+  - At start the hub reads only `GPH_KEY_FILE_PATH`. If you save another path,
+    the page warns that a restart will not use it.
+  - If the hub cannot write the file, or the path holds another file, you get a
+    message and nothing changes. Links, folders and other special files are
+    refused. If an old key file cannot be deleted, the page says so, because it
+    can still open the hub.
+  - If the hub stopped during a change, the page shows where a key file can
+    still be. Save again to finish.
+  - Anybody with both the key file and the data can open the hub. Keep the key
+    file away from the data and the backups.
+- **Password:** **Change password** (it may ask for your password again).
+- **What agents are told:** the text every tool gets when it connects.
+- **One-time links:** how long a link works (15 to 300 seconds, 60 by default),
+  whether only the asking computer can open it (on by default), and **Show
+  owner-only entries to agents in scope** (names and plain fields only, never
+  the secret).
+- **Limits:** how much a tool can ask for: links per minute, sign-ins per
+  minute, size and time limits for service calls and server commands.
+- **Certificate:** **Download local CA certificate** (`/settings/ca-certificate`)
+  when the hub made its own CA. Trust it one time on each computer.
+- **Retired entries** (`/settings/retired`): each retired entry with icon
+  buttons to bring it back or delete it. **Delete for good**
+  (`/entries/<id>/delete`) asks you to type the entry name and may ask for your
+  password again. It removes the entry, its secret, its older versions, its
+  one-time links and its place in each tool's list. It cannot be undone, and
+  older backups still hold the entry.
+- **Retirement requests:** see section 8.
+- **Maintenance:** six texts for an agent you trust: backup, recovery,
+  restart, upgrade, rollback and moving the hub.
 
-- **Server instructions** — text sent to connecting MCP agents at initialization
-  (default asks agents to search the hub first and never print fetched values).
-- **One-time link lifetime** (15–300 seconds, default 60) and **Bind one-time links
-  to the requesting source address** (on by default).
-- **Limits** — `fetch_per_link_per_minute`, `fetch_per_ip_per_minute`,
-  `login_per_ip_per_minute`, `call_api_body_limit_bytes`, `call_api_timeout_seconds`,
-  `ssh_run_output_limit_bytes`, `ssh_run_timeout_seconds`.
-- **Unattended start and key file** — explanation text plus **Enable key-file
-  unlock** and **Key-file path**. Enabling writes the key file (mode 0600 enforced)
-  and allows unlock from `/sign-in`; disabling removes it. The key file holds the
-  raw database key; keep it outside the vault directory and never put the owner
-  password in a compose file or image.
-- **Change owner password** — current and new password, calls
-  `POST /api/v1/auth/change-password` (fresh authentication may be requested).
-- **Backup and restore** — **Download encrypted backup** calls `GET /api/v1/backup`
-  and saves `password-hub-backup.gphbackup` (fresh authentication). To restore, pick
-  the backup file, enter the backup password or recovery key, tick the confirmation
-  ("restore locks the vault and ends sessions") and select **Restore backup**
-  (`POST /api/v1/backup/restore`). On success you are sent to `/sign-in`. A wrong
-  key or corrupt file leaves existing data untouched.
-- **TLS certificate** — **Download local CA certificate** links to
-  `/settings/ca-certificate`, which serves `tls/ca.crt` beside the database when the
-  deployment generated one (trust it once per workstation; templates never use an
-  insecure flag). When no generated CA exists the route returns a 404 page
-  explaining that TLS certificate download is not available.
+## 10. Import from files
 
-## 12. Import wizard
+**Entries → Import from files** (`/import`) has three steps. The step bar stays
+at the top.
 
-Open `/import`. Nothing is written until you review and tick confirmation; source
-files are opened read-only and never modified or deleted.
+1. **Choose files:** upload files, or open **Or read a folder on the hub
+   computer** and type a folder mounted read-only. Choose **Preview import**.
+   The hub only reads the files; it never changes or deletes them.
+2. **Check:** one row per entry found, with its name, its type and **Skip**.
+   Values are hidden: you see only the length and up to two characters at each
+   end. **Hidden values, join, split** opens the hidden values, **Join into
+   another entry**, **Save as retired**, and **Split into one entry for each
+   field** (for "Other" entries with two or more fields). A file that was not
+   read is named with the reason, for example "bigger than 1 MB". Nothing is
+   saved until you choose **Save**.
+3. **Done:** lists what was saved, saved as retired, skipped, and the files not
+   read. Every imported entry starts with "No tools".
 
-1. Upload one or many files under **Upload files**, or point at a mounted directory
-   under **Or point at a mounted read-only directory** (for example a synthetic
-   folder containing `demo.env` and `notes.txt`), then select **Preview import**.
-2. `/import/<id>` shows each proposal with a redacted value (first/last two
-   characters plus length; the raw values stay server-side), source file and older-
-   version note. For each proposal you can edit the entry name, change the entry
-   type (retype), tick **Store as retired / older version material**, tick **Skip
-   this proposal**, choose **Merge into another proposal**, or tick **Split into one
-   entry per field** (Other entries with 2+ fields only).
-3. Tick **Confirm import: write these entries** and select **Confirm import**. The
-   result page lists created, updated, skipped and retired entries. Cancel returns to
-   `/import` without writing.
-
-`.bak` files and `_retired` directories are proposed as retired material, never as
-new active entries.
+`.bak` files and `_retired` folders are proposed as retired, never as new active
+entries.
 
 ## Check commands
 
@@ -366,20 +368,20 @@ new active entries.
 .venv/bin/pytest --cov=password_hub
 ```
 
-Owner-control regression tests (Playwright browser + a synthetic MCP
-lifecycle against a live loopback server) live in
-`tests/test_website_grants.py` and run as part of the full suite:
+The owner-control tests (Playwright in a browser, plus a made-up MCP lifecycle
+against a live server on this computer) are in `tests/test_website_grants.py`
+and run with the full suite:
 
 ```bash
 .venv/bin/pytest tests/test_website_grants.py
 ```
 
-Why the lifecycle looks the way it does: default-off grants deny all four
-maintenance tools; the owner grants two permissions in the browser; the granted
-`update_entry_metadata` and `request_retirement` calls succeed over real
-Streamable HTTP `/mcp` (the deposit path for `create_entry`/`rotate_secret` is
-exercised through its write-only `/deposit/<ticket>` endpoint); the owner
-revokes `update_entry_metadata` in the browser and the very next MCP call is
-denied with nothing changed; the owner approves the retirement in the queue and
-the entry is retired; the Activity page shows the redacted trail with no secret
-value or raw token anywhere in the page or URL.
+What that lifecycle proves: with all permissions off, all four maintenance
+tools are refused; the owner turns two permissions on in the browser; the
+allowed `update_entry_metadata` and `request_retirement` calls work over real
+Streamable HTTP `/mcp` (the write-only `/deposit/<ticket>` path for
+`create_entry` and `rotate_secret` is tested too); the owner turns
+`update_entry_metadata` off and the very next call is refused with nothing
+changed; the owner approves the retirement and the entry is retired; Activity
+shows the trail with no secret value or raw token anywhere in the page or
+address.

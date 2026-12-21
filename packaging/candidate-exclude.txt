@@ -3,6 +3,7 @@
 # and a trailing * excludes a path prefix.
 .serena/
 .gitea/
+.opencode/
 AGENTS.md
 CLAUDE.md
 HANDOFF.md

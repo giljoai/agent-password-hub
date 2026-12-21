@@ -11,12 +11,12 @@ from .errors import ValidationError
 from .vault import Vault
 
 DEFAULT_SERVER_INSTRUCTIONS = (
-    "This is the owner's credential hub. Before asking the owner for any password, key "
-    "or token, search here. Prefer `call_api` and `ssh_run` so the secret never leaves "
-    "the hub. Use `use_secret` only when a tool on this machine needs the value. Run the "
-    "returned command as given. Never print, echo, log or save a fetched value, never "
-    "write it to a file unless the returned command does so, and never repeat it in a "
-    "message."
+    "This is Giljo Agent Password HUB (APH), the owner's credential hub. Before asking "
+    "the owner for any password, key or token, search here. Prefer `call_api` and "
+    "`ssh_run` so the secret never leaves the hub. Use `use_secret` only when a tool on "
+    "this machine needs the value. Run the returned command as given. Never print, echo, "
+    "log or save a fetched value, never write it to a file unless the returned command "
+    "does so, and never repeat it in a message."
 )
 DEFAULT_LINK_LIFETIME_SECONDS = 60
 MIN_LINK_LIFETIME_SECONDS = 15
@@ -32,6 +32,13 @@ DEFAULT_LIMITS: dict[str, int] = {
     "call_api_timeout_seconds": 30,
     "ssh_run_output_limit_bytes": 1_048_576,
     "ssh_run_timeout_seconds": 60,
+}
+
+_DEFAULT_ROW = {
+    "server_instructions": DEFAULT_SERVER_INSTRUCTIONS,
+    "link_lifetime_seconds": DEFAULT_LINK_LIFETIME_SECONDS,
+    "address_binding_enabled": int(DEFAULT_ADDRESS_BINDING_ENABLED),
+    "limits": json.dumps(DEFAULT_LIMITS, sort_keys=True),
 }
 
 
@@ -90,11 +97,12 @@ def validate_limits(limits: Any) -> dict[str, int]:
 class SettingsService:
     """Typed settings wrapper over the vault database.
 
-    Reads never mutate the stored row except to seed defaults on a fresh vault.
+    Reading never writes, so it also works on a full disk. The first change makes the row.
     """
 
     def __init__(self, vault: Vault):
         self._vault = vault
+        self._login_limit: int | None = None
 
     def _db(self) -> Database:
         return self._vault._require_unlocked()
@@ -117,40 +125,32 @@ class SettingsService:
             limits=merged_limits,
         )
 
-    def _ensure_row(self) -> Any:
-        db = self._db()
-        row = db.query_one("SELECT * FROM settings WHERE id = 1")
-        if row is not None:
-            return row
-        with db.transaction() as conn:
-            existing = conn.execute("SELECT * FROM settings WHERE id = 1").fetchone()
-            if existing is None:
-                conn.execute(
-                    "INSERT INTO settings (id, server_instructions, link_lifetime_seconds, "
-                    "address_binding_enabled, limits, updated_at) VALUES (1, ?, ?, ?, ?, ?)",
-                    (
-                        DEFAULT_SERVER_INSTRUCTIONS,
-                        DEFAULT_LINK_LIFETIME_SECONDS,
-                        1 if DEFAULT_ADDRESS_BINDING_ENABLED else 0,
-                        json.dumps(DEFAULT_LIMITS, sort_keys=True),
-                        utcnow(),
-                    ),
-                )
-        row = db.query_one("SELECT * FROM settings WHERE id = 1")
-        assert row is not None
-        return row
+    def _row(self) -> Any:
+        row = self._db().query_one("SELECT * FROM settings WHERE id = 1")
+        return row or {**_DEFAULT_ROW, "show_owner_only_metadata": 0}
 
     def get(self) -> HubSettings:
-        return self._row_to_settings(self._ensure_row())
+        settings = self._row_to_settings(self._row())
+        if self._login_limit is None:
+            self._login_limit = settings.limits["login_per_ip_per_minute"]
+        return settings
+
+    def login_limit(self) -> int:
+        """Sign-ins a minute for each address. Anyone can make the hub ask for this, so it
+        comes from memory. Only this process changes it."""
+        if self._login_limit is None:
+            self.get()
+        assert self._login_limit is not None
+        return self._login_limit
 
     def get_server_instructions(self) -> str:
-        return str(self._ensure_row()["server_instructions"])
+        return str(self._row()["server_instructions"])
 
     def get_link_lifetime_seconds(self) -> int:
-        return int(self._ensure_row()["link_lifetime_seconds"])
+        return int(self._row()["link_lifetime_seconds"])
 
     def is_address_binding_enabled(self) -> bool:
-        return bool(int(self._ensure_row()["address_binding_enabled"]))
+        return bool(int(self._row()["address_binding_enabled"]))
 
     def get_limits(self) -> dict[str, int]:
         return self.get().limits
@@ -194,6 +194,12 @@ class SettingsService:
         db = self._db()
         with db.transaction() as conn:
             conn.execute(
+                "INSERT OR IGNORE INTO settings (id, server_instructions, "
+                "link_lifetime_seconds, address_binding_enabled, limits, updated_at) "
+                "VALUES (1, ?, ?, ?, ?, ?)",
+                (*_DEFAULT_ROW.values(), utcnow()),
+            )
+            conn.execute(
                 "UPDATE settings SET server_instructions = ?, link_lifetime_seconds = ?, "
                 "show_owner_only_metadata = COALESCE(?, show_owner_only_metadata), "
                 "address_binding_enabled = ?, limits = ?, updated_at = ? WHERE id = 1",
@@ -206,7 +212,9 @@ class SettingsService:
                     utcnow(),
                 ),
             )
-        return self.get()
+            saved = self.get()
+        self._login_limit = saved.limits["login_per_ip_per_minute"]
+        return saved
 
     def set_server_instructions(self, text: str) -> HubSettings:
         return self.update(server_instructions=text)

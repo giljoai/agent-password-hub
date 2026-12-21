@@ -64,9 +64,10 @@ class Keyring:
         self.recovery_envelope = recovery
 
     @classmethod
-    def create(
+    def new(
         cls, db_path: Path | str, db_key: bytes, password: str, recovery_key: str
     ) -> Keyring:
+        """Keys for a new vault. Not saved yet."""
         if not password:
             raise ValidationError("Password must not be empty")
         pw_salt = os.urandom(crypto.SALT_BYTES)
@@ -77,11 +78,17 @@ class Keyring:
         rec_kek = crypto.derive_key_from_recovery(recovery_key, rec_salt)
         rec_wrapped = crypto.wrap_key(rec_kek, db_key, AAD_RECOVERY)
 
-        kr = cls(
+        return cls(
             keyring_path(db_path),
             _Envelope(kdf="argon2id", salt=pw_salt, wrapped=pw_wrapped),
             _Envelope(kdf="hkdf-sha256", salt=rec_salt, wrapped=rec_wrapped),
         )
+
+    @classmethod
+    def create(
+        cls, db_path: Path | str, db_key: bytes, password: str, recovery_key: str
+    ) -> Keyring:
+        kr = cls.new(db_path, db_key, password, recovery_key)
         kr.save()
         return kr
 
@@ -148,19 +155,17 @@ class Keyring:
         kek = crypto.derive_key_from_recovery(recovery_key, salt)
         return _Envelope("hkdf-sha256", salt, crypto.wrap_key(kek, db_key, AAD_RECOVERY))
 
-    def rewrap_password(self, db_key: bytes, password: str) -> None:
-        self.password_envelope = self._password_envelope(db_key, password)
-        self.save()
-
-    def rewrap_recovery(self, db_key: bytes, recovery_key: str) -> None:
-        self.recovery_envelope = self._recovery_envelope(db_key, recovery_key)
-        self.save()
-
-    def rewrap_both(self, db_key: bytes, password: str, recovery_key: str) -> None:
-        """Build both envelopes in memory and write the keyring once atomically."""
-        self.password_envelope = self._password_envelope(db_key, password)
-        self.recovery_envelope = self._recovery_envelope(db_key, recovery_key)
-        self.save()
+    def rewrapped(
+        self, db_key: bytes, password: str, recovery_key: str | None = None
+    ) -> Keyring:
+        """A copy with a new password and, if given, a new recovery key. Not saved yet."""
+        return Keyring(
+            self.path,
+            self._password_envelope(db_key, password),
+            self.recovery_envelope
+            if recovery_key is None
+            else self._recovery_envelope(db_key, recovery_key),
+        )
 
     def envelopes_dict(self) -> dict[str, Any]:
         return {
@@ -227,15 +232,19 @@ def read_key_file(path: Path | str) -> bytes:
     try:
         fd = os.open(str(target), flags)
     except FileNotFoundError as exc:
-        raise AuthError("Key file not found") from exc
+        raise AuthError("Key file not found", code="KEY_FILE_MISSING") from exc
     except OSError as exc:
-        raise AuthError("Key file could not be opened safely") from exc
+        raise AuthError(
+            "Key file could not be opened safely", code="INSECURE_KEY_FILE"
+        ) from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise AuthError("Key file must be a regular file")
+            raise AuthError("Key file must be a regular file", code="INSECURE_KEY_FILE")
         if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
-            raise AuthError("Key file must be owned by the current user")
+            raise AuthError(
+                "Key file must be owned by the current user", code="INSECURE_KEY_FILE"
+            )
         mode = stat.S_IMODE(st.st_mode)
         if mode != 0o600:
             raise AuthError(
@@ -245,7 +254,7 @@ def read_key_file(path: Path | str) -> bytes:
             )
         max_key_file = 4096
         if st.st_size <= 0 or st.st_size > max_key_file:
-            raise AuthError("Key file is malformed")
+            raise AuthError("Key file is malformed", code="KEY_FILE_WRONG")
         chunks: list[bytes] = []
         remaining = max_key_file + 1
         while remaining > 0:
@@ -256,14 +265,14 @@ def read_key_file(path: Path | str) -> bytes:
             remaining -= len(chunk)
         data = b"".join(chunks)
         if len(data) > max_key_file:
-            raise AuthError("Key file is malformed")
+            raise AuthError("Key file is malformed", code="KEY_FILE_WRONG")
     finally:
         os.close(fd)
     try:
         raw = data.decode("ascii").strip()
         key = bytes.fromhex(raw)
     except (UnicodeDecodeError, ValueError) as exc:
-        raise AuthError("Key file is malformed") from exc
+        raise AuthError("Key file is malformed", code="KEY_FILE_WRONG") from exc
     if len(key) != 32:
-        raise AuthError("Key file is malformed")
+        raise AuthError("Key file is malformed", code="KEY_FILE_WRONG")
     return key

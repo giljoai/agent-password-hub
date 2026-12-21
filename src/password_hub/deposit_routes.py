@@ -21,10 +21,18 @@ from typing import Any
 
 from fastapi import APIRouter, Request, Response
 
-from .api_deps import client_ip, get_state
-from .errors import DepositGoneError, HubError, HubLockedError, ValidationError
+from .api_deps import JsonDep, client_ip, get_state
+from .errors import (
+    UNAVAILABLE_STATUS,
+    DepositGoneError,
+    HubError,
+    TokenError,
+    ValidationError,
+)
 from .hub_state import HubState
 from .maintenance import _hash_ticket
+from .tokens import live_token
+from .workers import LINKS
 
 router = APIRouter(tags=["deposit"])
 
@@ -92,22 +100,24 @@ def _parse_rotate_value(body: dict[str, Any]) -> str | bytes:
 def _lookup_deposit(hub: HubState, ticket: str) -> tuple[str, bool] | None:
     """Return (action, already_unusable) for a ticket without consuming it.
 
-    A ticket that is already consumed or expired is reported unusable so the
+    A ticket that is consumed or expired, or whose token does not work, is reported unusable so the
     route can go straight to the uniform 410 refusal and its audit row without
     parsing a body that will never be applied.
     """
     from datetime import UTC, datetime
 
-    try:
-        db = hub.vault._require_unlocked()
-        row = db.query_one(
-            "SELECT action, consumed_at, expires_at FROM mcp_deposits WHERE ticket_hash = ?",
+    with hub.vault._require_unlocked().use() as conn:
+        row = conn.execute(
+            "SELECT action, consumed_at, expires_at, token_id FROM mcp_deposits "
+            "WHERE ticket_hash = ?",
             (_hash_ticket(ticket),),
-        )
-    except HubError:
-        return None
-    if not row:
-        return None
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            live_token(conn, row["token_id"])
+        except TokenError:
+            return str(row["action"]), True
     unusable = False
     if row["consumed_at"] is not None:
         unusable = True
@@ -130,7 +140,8 @@ def _insecure_deposit_allowed() -> bool:
 
 
 @router.post("/deposit/{ticket}", include_in_schema=False)
-async def redeem_deposit(request: Request, ticket: str) -> Response:
+@LINKS
+def redeem_deposit(request: Request, ticket: str, body: JsonDep) -> Response:
     hub: HubState = get_state(request)
     # Write-only deposits carry secret values, so the endpoint refuses plain HTTP
     # unless the operator explicitly opts in (GPH_INSECURE_DEPOSIT=1, mirroring
@@ -140,10 +151,6 @@ async def redeem_deposit(request: Request, ticket: str) -> Response:
     if request.url.scheme != "https" and not http_allowed:
         return _error_response(403, "FORBIDDEN", "Deposit requires HTTPS")
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            body = None
         lookup = _lookup_deposit(hub, ticket)
         if lookup is None or lookup[1]:
             # Fail uniformly via the service so the refusal is audited.
@@ -165,10 +172,8 @@ async def redeem_deposit(request: Request, ticket: str) -> Response:
         )
     except DepositGoneError:
         return _error_response(410, "DEPOSIT_GONE", "Deposit is no longer available")
-    except HubLockedError as exc:
-        return _error_response(423, exc.code, exc.message)
     except HubError as exc:
-        status = {"VALIDATION_ERROR": 400, "NOT_FOUND": 404, "CONFLICT": 409}.get(exc.code, 400)
+        status = {"NOT_FOUND": 404, "CONFLICT": 409, **UNAVAILABLE_STATUS}.get(exc.code, 400)
         return _error_response(status, exc.code, exc.message)
     response_body = {
         "ok": True,

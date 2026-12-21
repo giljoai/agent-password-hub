@@ -15,7 +15,7 @@ from .activity import ActivityLog
 from .db import Database
 from .errors import LinkGoneError, NotFoundError, TokenError, ValidationError
 from .settings import SettingsService, validate_link_lifetime
-from .tokens import decision_from_rows
+from .tokens import decision_from_rows, live_token
 from .vault import Vault
 
 LINK_TOKEN_BYTES = 32
@@ -84,6 +84,13 @@ class RateLimiter:
                 return False
             bucket.append(now)
             return True
+
+    def remaining(self, key: str, *, max_events: int, window_seconds: float) -> int:
+        """How many more events ``key`` may have in the window now. Changes nothing."""
+        cutoff = float(self._clock()) - window_seconds
+        with self._lock:
+            used = sum(1 for ts in self._events.get(key, []) if ts > cutoff)
+        return max(0, max_events - used)
 
     def reset(self, key: str | None = None) -> None:
         with self._lock:
@@ -202,17 +209,13 @@ class FetchLinkService:
 
         db = self._db()
         with db.transaction() as conn:
-            token_row = conn.execute(
-                "SELECT * FROM agent_tokens WHERE id = ?", (token_id,)
-            ).fetchone()
-            if token_row is None:
-                raise TokenError("Invalid token")
+            token = live_token(conn, token_id)
             entry_row = conn.execute(
                 "SELECT * FROM entries WHERE id = ?", (entry.id,)
             ).fetchone()
             if entry_row is None:
                 raise NotFoundError("Entry not found")
-            if not decision_from_rows(conn, token_row, entry_row).fetch:
+            if not decision_from_rows(conn, token, entry_row).fetch:
                 raise NotFoundError("Entry not found")
             conn.execute(
                 "INSERT INTO fetch_links (token_hash, entry_id, field_label, token_id, "
@@ -228,16 +231,17 @@ class FetchLinkService:
                     created_at,
                 ),
             )
-        self._record(
-            db,
-            "link_issued",
-            "ok",
-            token_id=token_id,
-            entry_id=entry.id,
-            entry_name=entry.name,
-            field=field_label,
-            source_address=source_ip,
-        )
+            # In the same transaction: after an error there is no link.
+            self._record(
+                db,
+                "link_issued",
+                "ok",
+                token_id=token_id,
+                entry_id=entry.id,
+                entry_name=entry.name,
+                field=field_label,
+                source_address=source_ip,
+            )
         return IssuedLink(
             token=raw_token,
             expires_at=expires_at,
@@ -294,12 +298,11 @@ class FetchLinkService:
                 ).fetchone()
                 if entry_row is None or entry_row["state"] != "active":
                     raise _Refusal("entry_unavailable", row)
-                token_row = conn.execute(
-                    "SELECT * FROM agent_tokens WHERE id = ?", (row["token_id"],)
-                ).fetchone()
-                if token_row is None or not decision_from_rows(
-                    conn, token_row, entry_row
-                ).fetch:
+                try:
+                    token = live_token(conn, row["token_id"])
+                except TokenError:
+                    raise _Refusal("token_refused", row) from None
+                if not decision_from_rows(conn, token, entry_row).fetch:
                     raise _Refusal("scope_removed", row)
                 try:
                     entry = self._vault.get_entry(row["entry_id"], reveal_secrets=True)
@@ -326,24 +329,25 @@ class FetchLinkService:
                     token_id=row["token_id"],
                     expires_at=row["expires_at"],
                 )
-                entry_name = entry.name
+                # In the same transaction: after an error the link is still unused.
+                self._record(
+                    db,
+                    "link_redeemed",
+                    "ok",
+                    token_id=redemption.token_id,
+                    entry_id=redemption.entry_id,
+                    entry_name=entry.name,
+                    field=redemption.field_label,
+                    source_address=source_ip,
+                )
         except _Refusal as refusal:
             if refusal.row is None:
                 self._record(db, "link_refused", "warning", source_address=source_ip)
             else:
                 self._record_refusal(db, refusal.row, source_ip)
+            if refusal.reason == "token_refused" and refusal.row is not None:
+                self._vault.note_ended_token(refusal.row["token_id"], source_ip)
             raise LinkGoneError() from None
-
-        self._record(
-            db,
-            "link_redeemed",
-            "ok",
-            token_id=redemption.token_id,
-            entry_id=redemption.entry_id,
-            entry_name=entry_name,
-            field=redemption.field_label,
-            source_address=source_ip,
-        )
         return redemption
 
     def _record_refusal(self, db: Database, row: Any | None, source_ip: str | None) -> None:

@@ -122,9 +122,10 @@ def _new_clipboard_page(browser: Browser, base: str) -> tuple[Any, Page]:
 def _setup_and_sign_in(page: Page, base: str, password: str = PASSWORD) -> None:
     page.goto(base + "/setup")
     page.fill("#password", password)
-    page.check("input[name='confirm_recovery_key_stored']")
+    page.fill("#password_again", password)
     page.click("button[type='submit']")
-    page.click("text=Continue to sign in")
+    page.check("#recovery-key-stored")
+    page.click("text=Finish and sign in")
     page.fill("#password", password)
     page.click("button[type='submit']")
     page.wait_for_url("**/entries")
@@ -153,7 +154,6 @@ def _create_token(page: Page, base: str, name: str = "Setup prompt token") -> st
 def _create_hostile_entry(page: Page, base: str, name: str) -> None:
     page.goto(base + "/entries/new")
     page.select_option("#entry_type", "api_key_or_token")
-    page.fill("[name='field__api_key_or_token__service']", HOSTILE_INJECTION)
     page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
     page.fill("[name='field__api_key_or_token__token']", ENTRY_CANARY)
     page.fill("#name", name)
@@ -197,11 +197,13 @@ def _select_harness(page: Page, label_like: str) -> None:
 def _prompt_text(page: Page, prompt_id: str) -> str:
     tab = prompt_id.split("-")[0]
     page.click(f"[data-prompt={tab}]")
-    if page.locator(f"#{tab}-panel details").get_attribute("open") is None:
-        page.click(f"#{tab}-panel summary")
-    locator = page.locator(f"#{prompt_id}")
-    expect(locator).to_be_visible()
-    text = locator.inner_text().strip()
+    # The owner reads the prompt in the popup. It must be the text that is copied.
+    page.click(f"[data-inspect='#{prompt_id}']")
+    expect(page.locator("#inspect-dialog")).to_be_visible()
+    text = page.locator("#inspect-text").inner_text().strip()
+    assert text == str(page.locator(f"#{prompt_id}").text_content()).strip()
+    page.click("[data-inspect-close]")
+    expect(page.locator("#inspect-dialog")).to_be_hidden()
     assert text, f"#{prompt_id} is empty"
     return text
 
@@ -228,7 +230,7 @@ def test_harness_selector_lists_all_clients_and_generic_mcp(
         context.close()
 
 
-def test_quick_actions_mobile_entry_and_agent_request(
+def test_add_entry_on_a_phone_and_agent_request(
     live_site: tuple[str, FastAPI], browser: Browser
 ) -> None:
     base, app = live_site
@@ -237,30 +239,38 @@ def test_quick_actions_mobile_entry_and_agent_request(
     try:
         _setup_and_sign_in(page, base)
         vault = app.state.hub.vault
-        page.click(".page-head [data-drawer=quick-entry]")
-        page.click("[data-entry-tab=agent]")
-        expect(page.locator("#quick-agent")).to_contain_text("No active token")
-        page.click("[data-entry-tab=manual]")
-        manual = page.locator("#quick-manual")
-        expect(page.locator("#quick-who")).to_have_value("owner")
-        manual.locator("[name=name]").fill("Private password")
-        manual.locator("[name=custom_value]").fill(ENTRY_CANARY)
-        manual.locator("button[type=submit]").click()
+        page.click(".page-head a:has-text('Add entry')")
+        page.wait_for_url("**/entries/new")
+        page.click("#ask-agent summary")
+        expect(page.locator("#ask-agent")).to_contain_text("No connected tool can add entries")
+        expect(page.locator("input[name='who'][value='none']")).to_be_checked()
+        expect(page.locator("#no-type-yet")).to_be_visible()
+        page.click("[data-type-tile='secure_note']")
+        expect(page.locator("#entry_type")).to_have_value("secure_note")
+        # A type for the owner only offers no other choice.
+        expect(page.locator("input[name='who'][value='all']")).to_be_hidden()
+        page.fill("#name", "Private note")
+        page.fill("[name=field__secure_note__note]", ENTRY_CANARY)
+        page.click("#entry-form button[type=submit]")
         page.wait_for_url(re.compile("/entries/[0-9a-f-]{8,}"))
         entry = vault.get_entry(vault.list_entries()[0].id, reveal_secrets=True)
         assert entry.allowed_modes == {"owner_only"} and entry.allowed_token_ids == []
         assert entry.fields[0].kind == "secret" and entry.fields[0].value == ENTRY_CANARY
         assert ENTRY_CANARY not in page.content()
 
-        # A duplicate name stays in the compact editor without reflecting any secret.
-        page.goto(base + "/entries")
-        page.click(".page-head [data-drawer=quick-entry]")
-        manual.locator("[name=name]").fill("Private password")
-        manual.locator("[name=entry_type]").select_option("secure_note")
-        manual.locator("[name=field__secure_note__note]").fill(ENTRY_CANARY)
-        manual.locator("button[type=submit]").click()
-        expect(manual.locator("[role=alert]")).to_be_visible()
-        expect(manual.locator("[name=entry_type]")).to_have_value("secure_note")
+        # A duplicate name keeps the name and the description, never the secret.
+        page.goto(base + "/entries/new")
+        page.click("[data-type-tile='secure_note']")
+        page.fill("#name", "Private note")
+        page.click("#disc-entry-details summary")
+        page.fill("#description", "Typed description")
+        page.fill("[name=field__secure_note__note]", ENTRY_CANARY)
+        page.click("#entry-form button[type=submit]")
+        expect(page.locator("#main [role=alert]").first).to_contain_text("already exists")
+        expect(page.locator("#entry_type")).to_have_value("secure_note")
+        expect(page.locator("#name")).to_have_value("Private note")
+        expect(page.locator("#description")).to_have_value("Typed description")
+        expect(page.locator("[name=field__secure_note__note]")).to_have_value("")
         assert ENTRY_CANARY not in page.content()
         assert len(vault.list_entries()) == 1
 
@@ -268,40 +278,40 @@ def test_quick_actions_mobile_entry_and_agent_request(
         creator, raw = vault.create_token(
             HOSTILE_MARKER, entry_scope="all_active", grants=["create_entry"]
         )
-        page.goto(base + "/tokens")
-        page.click("[data-drawer=quick-entry]")
-        manual.locator("[name=custom_value]").fill(ENTRY_CANARY)
-        page.click("[data-entry-tab=agent]")
-        expect(page.locator("#quick-agent")).to_contain_text(HOSTILE_MARKER)
-        expect(page.locator("#quick-agent")).not_to_contain_text(limited.name)
+        page.goto(base + "/entries/new")
+        page.click("#ask-agent summary")
+        expect(page.locator("#ask-agent")).to_contain_text(HOSTILE_MARKER)
+        expect(page.locator("#ask-agent")).not_to_contain_text(limited.name)
         page.click("[data-copy-target='#entry-prompt']")
         page.wait_for_function(
             "async () => (await navigator.clipboard.readText()).includes('create_entry')"
         )
         text = _read_clipboard(page)
         assert all(value not in text for value in (ENTRY_CANARY, raw, HOSTILE_MARKER))
-        page.keyboard.press("Escape")
-        page.click("[data-drawer=quick-entry]")
-        expect(manual.locator("[name=custom_value]")).to_have_value("")
-        manual.locator("[name=entry_type]").select_option("secure_note")
-        expect(page.locator("#quick-who")).to_be_disabled()
-        manual.locator("[name=entry_type]").select_option("api_key_or_token")
-        manual.locator("[name=name]").fill("Agent API")
-        manual.locator("[name=field__api_key_or_token__service]").fill("Example")
-        manual.locator("[name=field__api_key_or_token__base_url]").fill("https://example.test")
-        manual.locator("[name=field__api_key_or_token__token]").fill(ENTRY_CANARY)
-        page.select_option("#quick-who", "selected")
-        expect(page.locator(f"#quick-agents input[value='{limited.id}']")).to_be_disabled()
-        assert not manual.evaluate("e => e.checkValidity()")
-        page.check(f"#quick-agents input[value='{creator.id}']")
-        assert manual.evaluate("e => e.checkValidity()")
-        assert page.locator("#quick-entry").evaluate("e => e.scrollWidth <= e.clientWidth")
-        manual.locator("button[type=submit]").click()
+        form = page.locator("#entry-form")
+        page.click("[data-type-tile='api_key_or_token']")
+        page.fill("#name", "Agent API")
+        page.fill("[name=field__api_key_or_token__base_url]", "https://example.test")
+        page.fill("[name=field__api_key_or_token__token]", ENTRY_CANARY)
+        page.check("input[name='who'][value='chosen']")
+        assert not form.evaluate("e => e.checkValidity()")  # chosen, but nothing is ticked
+        page.check(f"#entry-tokens input[value='{creator.id}']")
+        page.check(f"#entry-tokens input[value='{limited.id}']")
+        assert form.evaluate("e => e.checkValidity()")
+        page.uncheck("input[name='modes'][value='fetch']")
+        page.uncheck("input[name='modes'][value='hub']")
+        assert not form.evaluate("e => e.checkValidity()")  # no way of use
+        page.check("input[name='modes'][value='hub']")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.click("#entry-form button[type=submit]")
         page.wait_for_url(re.compile("/entries/[0-9a-f-]{8,}"))
         api = next(item for item in vault.list_entries() if item.name == "Agent API")
-        assert api.allowed_modes == {"hub"} and api.allowed_token_ids == [creator.id]
+        assert api.allowed_modes == {"hub"}
+        assert set(api.allowed_token_ids or []) == {creator.id, limited.id}
+        assert vault.get_token(limited.id).entry_limit == [api.id]  # the tick filled its list
         page.goto(base + "/tokens")
-        expect(page.locator(f"tr[data-token-id='{creator.id}']")).to_contain_text("1 entry")
+        expect(page.locator(f"tr[data-token-id='{creator.id}']")).to_contain_text("All entries")
+        expect(page.locator(f"tr[data-token-id='{limited.id}']")).to_contain_text("1 entry")
         assert ENTRY_CANARY not in page.content()
     finally:
         context.close()
@@ -316,8 +326,8 @@ def test_connect_an_agent_buttons_and_handoff(
     try:
         page.set_viewport_size({"width": width, "height": 780})
         _setup_and_sign_in(page, base)
-        page.locator("#site-nav").get_by_role("link", name="Agent tokens").click()
-        page.get_by_role("button", name="Connect an agent", exact=True).click()
+        page.locator("#site-nav").get_by_role("link", name="Connected tools").click()
+        page.get_by_role("button", name="Connect a tool", exact=True).click()
         page.get_by_role("button", name="OpenCode", exact=True).click()
         panel = page.locator("#setup-panel")
         copy = panel.get_by_role("button", name="Copy setup prompt", exact=True)
@@ -325,14 +335,22 @@ def test_connect_an_agent_buttons_and_handoff(
         expect(copy).to_be_visible()
         expect(create).to_be_visible()
         expect(panel).not_to_contain_text("Agent waiting for a token?")
-        assert copy.evaluate("el => el.nextElementSibling.id") == "from-prompt"
+        inspect = panel.get_by_role("button", name="Inspect prompt", exact=True)
+        expect(inspect).to_be_visible()
+        assert copy.evaluate("el => el.nextElementSibling.dataset.inspect") == "#setup-prompt"
+        # The eye is a square beside its copy button, in the same row.
+        assert inspect.evaluate("el => el.parentElement.nextElementSibling.id") == "from-prompt"
+        eye, row = inspect.bounding_box(), copy.bounding_box()
+        assert eye and row and abs(eye["y"] - row["y"]) < 2 and eye["width"] == eye["height"]
+        assert inspect.inner_text().strip() == ""
         page.mouse.move(0, 0)
         for button in (copy, create):
             expect(button).to_have_css("background-color", "rgb(255, 195, 0)")
         first, second, bounds = copy.bounding_box(), create.bounding_box(), panel.bounding_box()
         assert first and second and bounds
         assert first["height"] == second["height"] >= 44
-        assert first["width"] == second["width"] == bounds["width"]
+        # The copy button and its eye fill the row together, like the Create button below.
+        assert first["width"] + 6 + eye["width"] == second["width"] == bounds["width"]
         assert second["y"] >= first["y"] + first["height"]
         copy.click()
         page.wait_for_function(
@@ -365,7 +383,7 @@ def test_prompt_first_setup_private_token_and_search(
         page.fill("#token-search", "legacy 0")
         expect(page.locator(".token-list tbody tr:visible")).to_have_count(1)
         assert not page.locator(".token-list img").count()
-        page.get_by_role("link", name=re.compile("^Connect an agent")).click()
+        page.get_by_role("link", name=re.compile("^Connect a tool")).click()
         page.click("[data-client=OpenCode]")
         assert "OpenCode" in _prompt_text(page, "setup-prompt").splitlines()[0]
         page.click("#from-prompt")
@@ -374,6 +392,14 @@ def test_prompt_first_setup_private_token_and_search(
         page.click("#create button[type=submit]")
         expect(page.locator("#private-token")).to_be_visible()
         page.keyboard.press("Escape")
+        expect(page.locator("#private-token")).to_be_visible()
+        # Esc and the X ask first while the token is not marked as saved.
+        expect(page.locator("#leave-ask")).to_be_visible()
+        page.click("#leave-stay")
+        expect(page.locator("#leave-ask")).to_be_hidden()
+        page.click("#leave-token")
+        expect(page.locator("#leave-ask")).to_be_visible()
+        page.click("#leave-stay")
         expect(page.locator("#private-token")).to_be_visible()
         raw = page.locator("#raw-agent-token").inner_text()
         assert raw and page.content().count(raw) == 1
@@ -539,7 +565,7 @@ def test_selector_waits_for_prompt_handler(
             page.goto(base + "/tokens", wait_until="commit")
         selector = page.locator("#harness-select")
         expect(selector).to_be_disabled()
-        connect = page.get_by_role("button", name="Connect an agent", exact=True)
+        connect = page.get_by_role("button", name="Connect a tool", exact=True)
         expect(connect).to_be_disabled()
         assert "Claude Code" in page.locator("#setup-prompt").inner_text().splitlines()[0]
         assert len(delayed) == 1
@@ -611,13 +637,13 @@ def test_opencode_v2_snippet_and_other_templates() -> None:
     snippets = {s["name"]: s["snippet"] for s in _mcp_snippets()}
     opencode = json.loads(snippets["OpenCode"])
     assert opencode["$schema"] == "https://opencode.ai/config.json"
-    assert opencode["mcp"]["servers"]["giljo-password-hub"] == {
+    assert opencode["mcp"]["servers"]["giljo_aph"] == {
         "type": "remote", "url": "https://<owner-confirmed-host>:<port>/mcp",
         "oauth": False,
-        "headers": {"Authorization": "Bearer {file:~/.gph-giljo-password-hub/token}"},
+        "headers": {"Authorization": "Bearer {file:~/.gph-giljo_aph/token}"},
     }
     assert "<private-token>" not in snippets["OpenCode"] and "serverUrl" in snippets["Antigravity"]
-    assert json.loads(snippets["Hermes"])["mcpServers"]["giljo-password-hub"]["type"] == "http"
+    assert json.loads(snippets["Hermes"])["mcpServers"]["giljo_aph"]["type"] == "http"
     assert "bearer_token_env_var" in snippets["Codex"]
     assert "Authorization: Bearer <private-token>" in snippets["Claude Code"]
 
@@ -633,18 +659,20 @@ def test_setup_and_behavior_prompts_keep_safety_rules_and_dedupe_usage() -> None
                "after a normal restart repeat the curl /healthz check", "explicit approval")
         assert harness.setup_prompt.index("check-curl") < harness.setup_prompt.index(
             "Click Create agent token")
-        _terms(harness.setup_prompt, "return to the copy agent prompts panel",
+        _terms(harness.setup_prompt, "return to the connect a tool panel",
                "click create agent token directly below copy setup prompt",
                "click create token, then copy token", "never in chat",
-               "agent tokens → connect an agent")
+               "connected tools → connect a tool")
         _terms(harness.behavior_prompt, *_BOUNDARY)
+        for prompt in (harness.setup_prompt, harness.behavior_prompt):
+            assert "Do not retry in a loop" in prompt and "stop and tell the owner" in prompt
         combined = (harness.setup_prompt + harness.behavior_prompt).lower()
         assert all(bad not in combined for bad in
                    ("node_tls_reject_unauthorized=0", "--insecure", "verify=false"))
         assert all(t in harness.behavior_prompt for t in ("call_api", "ssh_run", "use_secret"))
     opencode = get_harness("OpenCode")
     _terms(
-        opencode.setup_prompt, "prepare config first", "agent tokens", "fresh process",
+        opencode.setup_prompt, "prepare config first", "connected tools", "fresh process",
         "not a clean profile", "global servers still connect", "disposable profile",
         "clean workspace", "unapproved profiles", "duplicate normalized name", "overrides",
         "distinct per-hub credential reference", "pair-opencode", "unencrypted",
@@ -657,7 +685,7 @@ def test_setup_and_behavior_prompts_keep_safety_rules_and_dedupe_usage() -> None
     behavior = opencode.behavior_prompt.lower()
     assert all(x not in behavior for x in (
         "opencode --standalone", "node_extra_ca_certs", "/mcps", "owner-approved server namespace",
-        "read -rs", "giljo_password_hub_token", "disposable profile",
+        "read -rs", "giljo_aph_token", "disposable profile",
     ))
     assert all("owner-approved server namespace" not in h.setup_prompt and
                "node_extra_ca_certs" not in h.setup_prompt
@@ -689,7 +717,7 @@ def test_rendered_opencode_guidance_copy_and_shipped_docs(
         raw = page.locator("#raw-agent-token").inner_text().strip()
         page.locator("#private-token details > summary").first.click()
         template = page.locator("#mcp-snippet-1").inner_text().strip()
-        assert json.loads(template)["mcp"]["servers"]["giljo-password-hub"]["oauth"] is False
+        assert json.loads(template)["mcp"]["servers"]["giljo_aph"]["oauth"] is False
         assert base not in template
         guidance = (page.locator("#opencode-setup").inner_text() + "\n"
                     + page.locator("#opencode-private-entry").inner_text())
@@ -719,10 +747,10 @@ def test_rendered_opencode_guidance_copy_and_shipped_docs(
     for text in (section5, help_opencode, quick):
         _terms(text, *_BOUNDARY)
         _terms(text, *_OC_DOC_TERMS)
-    _terms(onboarding, "agent tokens", "empty vault", "normal restart", "shared service",
+    _terms(onboarding, "connected tools", "empty vault", "normal restart", "shared service",
            "opencode v2 setup", "no test credential", "read-only search")
     assert "Staging API" not in onboarding
     assert "normal restart" in walkthrough
     for text in (install, help_md, quick, onboarding, walkthrough):
         assert "read -rsp" not in text and "opencode --standalone" not in text
-        assert "exact named native" not in text.lower() and "$HOME/giljoai-password-hub" not in text
+        assert "exact named native" not in text.lower() and "$HOME/giljo-aph" not in text

@@ -463,7 +463,7 @@ def test_candidate_token_preview_matches_actual_saved_mcp_decisions(tmp_path: Pa
                 {
                     "entry_type": "api_key_or_token",
                     "metadata": {"name": "Preview Created Entry"},
-                    "fields": ["service", "base_url", "token"],
+                    "fields": ["base_url", "token"],
                 },
             )
             assert not created_deposit.is_error, tool_text(created_deposit)
@@ -1091,9 +1091,10 @@ def _browser() -> Any:
 def _browser_setup_and_sign_in(page: Any, base: str) -> None:
     page.goto(base + "/setup")
     page.fill("#password", "correct horse battery staple")
-    page.check("input[name='confirm_recovery_key_stored']")
+    page.fill("#password_again", "correct horse battery staple")
     page.click("button[type='submit']")
-    page.click("text=Continue to sign in")
+    page.check("#recovery-key-stored")
+    page.click("text=Finish and sign in")
     page.fill("#password", "correct horse battery staple")
     page.click("button[type='submit']")
     page.wait_for_url("**/entries")
@@ -1120,10 +1121,12 @@ def test_saved_views_match_mcp_and_browser_preview_sends_no_secret_controls(
             vault, "Saved Retired Entry", allowed_modes={"hub"}, state="retired"
         )
 
-        # Saved token->entries view on /tokens has data rows matching actual MCP.
-        page.goto(base + "/tokens")
-        page.wait_for_load_state("load")
-        tokens_html = page.content()
+        # The saved token->entries view on each tool page has data rows matching actual MCP.
+        tokens_html = ""
+        for subject in (saved_token, restricted_token):
+            page.goto(f"{base}/tokens/{subject.id}")
+            page.wait_for_load_state("load")
+            tokens_html += page.content()
         saved_pairs: dict[tuple[str, str], dict[str, Any]] = {}
         token_ids: list[str] = []
         for token_id, segment in token_access_segments(tokens_html):
@@ -1190,15 +1193,12 @@ def test_saved_views_match_mcp_and_browser_preview_sends_no_secret_controls(
         page.goto(base + "/entries/new")
         page.wait_for_load_state("load")
         page.select_option("#entry_type", "api_key_or_token")
-        page.fill("[name='field__api_key_or_token__service']", "Browser preview")
         page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
         page.fill("[name='field__api_key_or_token__token']", CANARY)
         page.fill("#name", "Browser Preview Entry")
-        scope_section = page.locator("#disc-entry-access")
-        if scope_section.get_attribute("open") is None:
-            scope_section.locator("summary").click()
+        page.check("input[name='who'][value='chosen']")
         page.check(f"input[name='allowed_token_ids'][value='{saved_token.id}']")
-        page.check("input[name='token_scope'][value='all_active']")
+        page.check("input[name='who'][value='all']")
         captured_preview: list[dict[str, Any]] = []
 
         def capture(route: Any) -> None:
@@ -1242,14 +1242,14 @@ def test_saved_views_match_mcp_and_browser_preview_sends_no_secret_controls(
         ), storage
         assert CANARY not in page.evaluate("() => JSON.stringify(localStorage)")
         assert CANARY not in page.content()
-        page.check("input[name='token_scope'][value='selected_only']")
+        page.check("input[name='who'][value='chosen']")
         assert page.locator("#access-preview-result").is_hidden()
-        page.check("input[name='token_scope'][value='all_active']")
+        page.check("input[name='who'][value='all']")
         with page.expect_response(
             lambda response: response.url == base + "/entries"
             and response.request.method == "POST"
         ) as entry_save:
-            page.get_by_role("button", name="Create entry", exact=True).click()
+            page.get_by_role("button", name="Save entry", exact=True).click()
         assert entry_save.value.status == 303
         assert vault.get_entry_by_name("Browser Preview Entry").allowed_token_ids is None
 

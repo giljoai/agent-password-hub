@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Release candidate tooling for GiljoAI Agent Password Hub.
+# Release candidate tooling for Giljo Agent Password HUB.
 #
 # Builds the allowlisted, deterministic source tarball, verifies lint /
 # strict typing / tests, and builds + exports the versioned container
@@ -31,7 +31,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_NAME="giljo-agent-password-hub"
-IMAGE_BASE="giljoai-agent-password-hub"
+IMAGE_BASE="giljo-agent-password-hub"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-946684800}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 

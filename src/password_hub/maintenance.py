@@ -47,22 +47,22 @@ from .entries import (
 )
 from .errors import (
     ConflictError,
+    DatabaseBusyError,
     DepositGoneError,
     DuplicateNameError,
     HubError,
     NotFoundError,
-    TokenError,
     ValidationError,
+    VaultDiskError,
 )
 from .grants import (
     SCOPE_CREATE_ENTRY,
     SCOPE_REQUEST_RETIREMENT,
     SCOPE_ROTATE_SECRET,
     SCOPE_UPDATE_ENTRY_METADATA,
-    GrantDeniedError,
 )
 from .models import AgentToken, Entry, RetirementRequest
-from .tokens import AccessDecision, decision_from_rows
+from .tokens import AccessDecision, decision_from_rows, live_token
 from .types import get_type, type_names
 from .vault import Vault
 
@@ -556,36 +556,8 @@ class MaintenanceService:
     # ---- token and grant checks -----------------------------------------
     def _live_token(self, token: AgentToken, scope: str) -> AgentToken:
         """Re-read the token so a revocation or grant change takes effect now."""
-        db = self._db()
-        row = db.query_one("SELECT * FROM agent_tokens WHERE id = ?", (token.id,))
-        if row is None:
-            raise TokenError("Invalid token")
-        if row["revoked_at"] is not None:
-            raise TokenError("Token has been revoked")
-        grant = db.query_one(
-            "SELECT revoked_at FROM token_grants WHERE token_id = ? AND scope = ?",
-            (token.id, scope),
-        )
-        if grant is None or grant["revoked_at"] is not None:
-            raise GrantDeniedError(f"Token does not have the {scope} grant")
-        fresh = self._vault._get_tokens()._row_to_token(row)
-        return fresh
-
-    @staticmethod
-    def _check_scope_in_tx(conn: Any, token_id: str, scope: str) -> None:
-        tok = conn.execute(
-            "SELECT revoked_at FROM agent_tokens WHERE id = ?", (token_id,)
-        ).fetchone()
-        if tok is None:
-            raise TokenError("Invalid token")
-        if tok["revoked_at"] is not None:
-            raise TokenError("Token has been revoked")
-        grant = conn.execute(
-            "SELECT revoked_at FROM token_grants WHERE token_id = ? AND scope = ?",
-            (token_id, scope),
-        ).fetchone()
-        if grant is None or grant["revoked_at"] is not None:
-            raise GrantDeniedError(f"Token does not have the {scope} grant")
+        with self._db().use() as conn:
+            return live_token(conn, token.id, scope)
 
     @staticmethod
     def _authorize_entry_in_tx(
@@ -598,18 +570,7 @@ class MaintenanceService:
         GRANT_DENIED shape; a live grant whose entry is outside scope is hidden as
         a generic not-found by the caller.
         """
-        token_row = conn.execute(
-            "SELECT * FROM agent_tokens WHERE id = ?", (token_id,)
-        ).fetchone()
-        if token_row is None:
-            raise TokenError("Invalid token")
-        if token_row["revoked_at"] is not None:
-            raise TokenError("Token has been revoked")
-        decision = decision_from_rows(conn, token_row, entry_row)
-        flags = decision.grants.get(scope) or {}
-        if not flags.get("granted"):
-            raise GrantDeniedError(f"Token does not have the {scope} grant")
-        return decision
+        return decision_from_rows(conn, live_token(conn, token_id, scope), entry_row)
 
     def _resolve_entry_in_tx(self, conn: Any, ref: str) -> Any:
         row = conn.execute("SELECT * FROM entries WHERE id = ?", (ref,)).fetchone()
@@ -765,6 +726,7 @@ class MaintenanceService:
             row = db.query_one("SELECT name FROM entries WHERE id = ?", (entry_ref,))
             entry_name = row["name"] if row else None
         with db.transaction() as conn:
+            live_token(conn, fresh.id, action)
             conn.execute(
                 "INSERT INTO mcp_deposits (ticket_hash, token_id, source_ip, action, entry_ref, "
                 "entry_type, fields, metadata, expected_revision, target_field, created_at, "
@@ -852,6 +814,7 @@ class MaintenanceService:
                 refusal.source_ip = source_ip
             self._audit_refusal(refusal)
             if refusal.reason == "grant_revoked" and refusal.row is not None:
+                self._vault.note_ended_token(refusal.row["token_id"], source_ip)
                 # A ticket whose scope/token eligibility vanished at redeem (for
                 # any reason, including paths without triggers) is permanently
                 # invalidated in the durable ledger and burned, so a later
@@ -914,7 +877,7 @@ class MaintenanceService:
                 token_id = row["token_id"]
                 token_name = self._token_name(db, token_id)
                 try:
-                    self._check_scope_in_tx(conn, token_id, action)
+                    live_token(conn, token_id, action)
                 except HubError:
                     raise _Refusal("grant_revoked", row) from None
                 # Validate the posted value(s) before consuming the ticket; a bad
@@ -959,9 +922,10 @@ class MaintenanceService:
                     "UPDATE mcp_deposits SET outcome = ? WHERE ticket_hash = ?",
                     ("applied", ticket_hash),
                 )
-        except (_Refusal, ValidationError):
+        except (_Refusal, ValidationError, DatabaseBusyError, VaultDiskError):
             # Refusals raise _Refusal (converted to uniform DEPOSIT_GONE) and bad
-            # body values raise ValidationError; neither burns the ticket.
+            # body values raise ValidationError; neither burns the ticket. Nor does
+            # a busy database or a full disk: the agent may try again later.
             raise
         except HubError:
             # State-dependent business failure (stale revision, entry gone,
@@ -1330,7 +1294,7 @@ class MaintenanceService:
         entry_name: str
         try:
             with db.transaction() as conn:
-                self._check_scope_in_tx(conn, fresh.id, SCOPE_UPDATE_ENTRY_METADATA)
+                live_token(conn, fresh.id, SCOPE_UPDATE_ENTRY_METADATA)
                 row = self._resolve_entry_in_tx(conn, entry_ref)
                 decision = self._authorize_entry_in_tx(
                     conn, fresh.id, SCOPE_UPDATE_ENTRY_METADATA, row
@@ -1404,6 +1368,7 @@ class MaintenanceService:
                     entry_name=entry_name,
                     source_address=source_ip,
                 )
+                return self._vault.get_entry(entry_id)
         except HubError:
             self._denied_audit(
                 "update_entry_metadata",
@@ -1413,7 +1378,6 @@ class MaintenanceService:
                 source_address=source_ip,
             )
             raise
-        return self._vault.get_entry(entry_id)
 
     # ---- retirement requests ---------------------------------------------
     def request_retirement(
@@ -1439,7 +1403,7 @@ class MaintenanceService:
         db = self._db()
         try:
             with db.transaction() as conn:
-                self._check_scope_in_tx(conn, fresh.id, SCOPE_REQUEST_RETIREMENT)
+                live_token(conn, fresh.id, SCOPE_REQUEST_RETIREMENT)
                 row = self._resolve_entry_in_tx(conn, entry_ref)
                 decision = self._authorize_entry_in_tx(
                     conn, fresh.id, SCOPE_REQUEST_RETIREMENT, row
@@ -1489,6 +1453,7 @@ class MaintenanceService:
                     entry_name=row["name"],
                     source_address=source_ip,
                 )
+                return self.get_retirement_request(request_id)
         except HubError:
             self._denied_audit(
                 "retirement_requested",
@@ -1498,7 +1463,6 @@ class MaintenanceService:
                 source_address=source_ip,
             )
             raise
-        return self.get_retirement_request(request_id)
 
     # ---- owner retirement queue ------------------------------------------
     @staticmethod
@@ -1668,7 +1632,7 @@ class MaintenanceService:
                     entry_id=entry_row["id"],
                     entry_name=entry_row["name"],
                 )
-        return self.get_retirement_request(request_id)
+            return self.get_retirement_request(request_id)
 
 
 def _maybe_entry_id(db: Database, ref: str | None) -> str | None:

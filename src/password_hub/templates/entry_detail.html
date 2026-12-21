@@ -1,16 +1,52 @@
 {% extends "base.html" %}
 {% import "disclosures.html" as disclosures %}
 {% from "access_preview.html" import access_matrix %}
+{% from "parts.html" import custom_row, tool_mark, who_pill %}
 {% block content %}
+{% set active = entry.state == 'active' %}
 <div class="entry-detail">
-<div class="page-head">
-  <h1>{{ entry.name }} {% if entry.state == 'retired' %}<span class="badge">retired</span>{% endif %} <a class="help-link" href="/help#entries-fields-and-modes" aria-label="Help: entry fields, use modes and agent access"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
-  <div class="button-row">
-    <a class="btn btn-secondary" href="/entries"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Back to entries</a>
-    <a class="btn btn-secondary" href="/entries/{{ entry.id }}/duplicate"><span class="mdi mdi-content-copy" aria-hidden="true"></span>Duplicate structure</a>
-    <a class="btn btn-primary" href="/entries/{{ entry.id }}/edit"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span>Edit</a>
-  </div>
+<a class="back-link" href="{{ '/entries' if active else '/settings/retired' }}"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>{{ 'Entries' if active else 'Retired entries' }}</a>
+{% if change == 'name' %}
+<form method="post" action="/entries/{{ entry.id }}/name" class="title-row title-edit">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+  <input type="text" name="name" value="{{ entry.name }}" aria-label="Entry name" required autofocus>
+  <button type="submit" class="btn btn-primary">Save</button>
+  <a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a>
+</form>
+{% else %}
+<div class="title-row">
+  <h1>{{ entry.name }}</h1>
+  {% if not active %}<span class="pill pill-quiet">Retired</span>{% endif %}
+  {% if active %}<a class="icon-btn" href="/entries/{{ entry.id }}?change=name" aria-label="Rename" title="Rename"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span></a>
+  <a class="btn-quiet title-action" href="/entries/{{ entry.id }}/duplicate" title="A new entry of the same type and fields. The values and access are not copied."><span class="mdi mdi-content-copy" aria-hidden="true"></span>New entry like this</a>{% endif %}
 </div>
+{% endif %}
+<p class="subtitle"><a class="help-link" href="/help#entries-fields-and-modes" aria-label="Help: entry fields, use modes and agent access"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a> {{ spec.display_name }} · {{ 'changed' if active else 'retired' }} <b>{{ entry.updated_at|friendly }}</b></p>
+<section class="entry-about" aria-labelledby="description-title">
+  <div class="title-row"><h2 id="description-title">Description</h2>
+    {% if active and change != 'description' %}<a class="icon-btn" href="/entries/{{ entry.id }}?change=description" aria-label="Change the description" title="Change the description"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span></a>{% endif %}</div>
+  {% if change == 'description' %}
+  <form method="post" action="/entries/{{ entry.id }}/description" class="form-stack description-edit">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+    <textarea id="entry-description" name="description" rows="3" aria-labelledby="description-title" aria-describedby="description-help" autofocus>{{ entry.description }}</textarea>
+    <p class="hint" id="description-help">Agents choose an entry by its name and this text. Say what it is for. Put no secret here.</p>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a></div>
+  </form>
+  {% else %}
+  <p class="entry-description{% if not entry.description %} is-empty{% endif %}">{{ entry.description or 'No description yet. Agents find this entry more easily with one.' }}</p>
+  {% endif %}
+</section>
+{% if not active %}
+<div class="notice-line" id="retired-notice"><span class="mdi mdi-archive-outline" aria-hidden="true"></span><span>This entry is retired. No tool can use it. You can still read it.</span>
+  <form method="post" action="/entries/{{ entry.id }}/reactivate" class="inline-form notice-action">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+    <button type="submit" class="btn btn-primary">Bring back</button>
+  </form>
+</div>
+{% endif %}
 {% if plain_warnings %}
 <div class="alert alert-warning" role="alert">
   <strong>Check plain fields.</strong>
@@ -20,72 +56,157 @@
 {% if notice == 'created_warning' or notice == 'updated_warning' %}
 <div class="alert alert-warning" role="status">Saved with a warning: a plain field looks like it may contain a secret. Move it to a secret field.</div>
 {% endif %}
-<div class="entry-overview">
-<section class="card">
-  <h2><span class="mdi mdi-information-outline" aria-hidden="true"></span> Metadata</h2>
-  {% call disclosures.disclosure("disc-entry-metadata", "Show entry metadata", persist=True, status=entry.state, summary="Type, environment, revision, allowed tokens and timestamps") %}
-  <dl class="meta-grid">
-    <dt>Type</dt><dd>{{ spec.display_name }} ({{ entry.type }})</dd>
-    <dt>Environment</dt><dd>{{ entry.environment or '—' }}</dd>
-    <dt>State</dt><dd>{{ entry.state }}</dd>
-    <dt>Revision</dt><dd>{{ entry.revision }}</dd>
-    <dt>Allowed modes</dt><dd>{{ entry.allowed_modes|sort|join(', ') }}</dd>
-    <dt>Aliases</dt><dd>{{ entry.aliases|join(', ') or '—' }}</dd>
-    <dt>IP address</dt><dd>{{ ip_address or '—' }}</dd>
-    <dt>Description</dt><dd>{{ entry.description or '—' }}</dd>
-    <dt>Agent usage notes</dt><dd>{{ entry.usage_notes or '—' }}</dd>
-    <dt>Allowed tokens</dt><dd>{% if allowed_token_names is none %}All active tokens{% elif allowed_token_names %}{{ allowed_token_names|join(', ') }}{% else %}None{% endif %}</dd>
-    <dt>Created</dt><dd>{{ entry.created_at|localtime }}</dd>
-    <dt>Updated</dt><dd>{{ entry.updated_at|localtime }}</dd>
-    <dt>Last used</dt><dd>{{ entry.last_used_at|localtime }} by {{ entry.last_used_by_token or '—' }}</dd>
-  </dl>
-  {% endcall %}
+{% if pending_retirements %}
+<section class="card" aria-labelledby="pending-retirements-title">
+  <h2 id="pending-retirements-title"><span class="mdi mdi-playlist-check" aria-hidden="true"></span> Pending retirement requests</h2>
+  <p class="hint">An agent asked for this entry to be retired. Review requests on the <a href="/retirement-requests?status=pending">Retirement review</a> page.</p>
+  <ul class="pending-list">
+    {% for r in pending_retirements %}
+    <li><strong>{{ r.token_name or 'unknown token' }}</strong> requested retirement {{ r.created_at|localtime }}{% if r.reason %}: “{{ r.reason }}”{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <p><a class="btn btn-secondary" href="/retirement-requests?status=pending">Open retirement review</a></p>
 </section>
-<section class="card">
-  <h2><span class="mdi mdi-key-outline" aria-hidden="true"></span> Fields</h2>
-  <div class="secret-help">Secret values are hidden until you choose Reveal. Reveal requires fresh authentication and the value is shown temporarily.</div>
-  {% for f in fields %}
-  <div class="field-block" data-field-label="{{ f.label }}">
-    <h3>{{ f.label }}
-      {% if f.label in declared_required and declared_required[f.label] %}<span class="badge badge-required">Required</span>{% elif f.label in declared_required %}<span class="badge badge-optional">Optional</span>{% else %}<span class="badge badge-optional">Custom</span>{% endif %}
-      {% if f.kind == 'secret' %}
-      <span class="badge badge-kind-secret" title="Hidden from agent metadata and list pages. Agents with access can fetch the value only through the hub's controlled channels.">Secret</span>
+{% endif %}
+
+<section class="fact-card" id="access" aria-labelledby="access-title">
+  <div class="fact-head">
+    <div><h2 id="access-title">Who can use it</h2>
+      <p class="fact-line">{{ who_pill(access.who) }}{% if access.who.kind != 'none' %} {{ 'through the hub' if access.hub }}{{ ' · ' if access.hub and access.fetch }}{{ 'with a one-time link' if access.fetch }}{% if is_api %} · {{ 'can make changes' if allow_writes else 'read only' }}{% endif %}{% elif access.owner_type %} This type is for you only.{% endif %}</p></div>
+    {% if active and not access.owner_type and change != 'access' %}<a class="btn btn-secondary" href="/entries/{{ entry.id }}?change=access#access">Change</a>{% endif %}
+  </div>
+  <details class="real-access" id="disc-entry-effective-access"><summary>Check the real access for every tool</summary>
+    {{ access_matrix(rows=access_rows, subject_heading="Token", scope_note=entry_scope_note) }}
+  </details>
+  {% if change == 'access' %}
+  <form method="post" action="/entries/{{ entry.id }}/access" class="fact-body" id="access-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+    <input type="hidden" name="original_allowed_token_ids" value="{{ access.original_ids }}">
+    <h3>Which connected tools</h3>
+    <label class="choice"><input type="radio" name="who" value="none" {% if access.choice == 'none' %}checked{% endif %}><span><strong>No tools</strong><small>No connected tool can use this entry.</small></span></label>
+    <label class="choice"><input type="radio" name="who" value="all" {% if access.choice == 'all' %}checked{% endif %}><span><strong>All tools</strong> <span class="pill pill-orange">Risky</span><small>Each tool whose own list has this entry, and each tool you connect later.</small></span></label>
+    <label class="choice"><input type="radio" name="who" value="chosen" {% if access.choice == 'chosen' %}checked{% endif %}><span><strong>Chosen tools</strong><small>Tick each tool that can use this entry.</small></span></label>
+    <div class="pick-list" role="group" aria-label="Connected tools">
+      {% for tool in access.tools %}
+      <label class="pick-row"><input type="checkbox" name="allowed_token_ids" value="{{ tool.id }}" {% if tool.checked %}checked{% endif %}>
+        {{ tool_mark(tool) }}<span><strong>{{ tool.name }}</strong><small>{{ tool.client or 'Connected tool' }}{% if tool.state == 'expired' %} · ended{% endif %}{% if tool.blocked %} · A tick also adds this entry to the list of this tool.{% endif %}</small></span></label>
       {% else %}
-      <span class="badge badge-kind-plain" title="Agents with access can read this field and its description.">Plain</span>
-      {% endif %}
-      {% if f.kind == 'secret' %} <span class="badge {% if f.has_value %}badge-secret-present{% else %}badge-secret-empty{% endif %}">{{ 'exists' if f.has_value else 'empty' }}</span>{% endif %}
-    </h3>
+      <p class="hint pick-empty">No tools connected yet.</p>
+      {% endfor %}
+      <a class="pick-row pick-add" href="/tokens"><span class="mdi mdi-plus" aria-hidden="true"></span><span><strong>Connect a new tool</strong><small>Opens Connected tools. Save this card first.</small></span></a>
+    </div>
+    <h3 class="fact-sub">How they use it</h3>
+    <label class="choice"><input type="checkbox" name="modes" value="hub" {% if access.hub or access.choice == 'none' %}checked{% endif %}><span><strong>Through the hub</strong><small>The hub does the work. The agent never sees the secret. Safest.</small></span></label>
+    <label class="choice"><input type="checkbox" name="modes" value="fetch" {% if access.fetch %}checked{% endif %}><span><strong>With a one-time link</strong><small>The agent gets the secret one time, for a program that needs it.</small></span></label>
+    {% if is_api %}<label class="choice"><input type="checkbox" name="allow_writes" value="1" {% if allow_writes %}checked{% endif %}><span><strong>Let agents make changes</strong><small>Off: read only. On: agents can also create, change and delete at this service through the hub.</small></span></label>{% endif %}
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a></div>
+  </form>
+  {% endif %}
+</section>
+
+<section class="fact-card" id="secret" aria-labelledby="secret-title">
+  <div class="fact-head"><div><h2 id="secret-title">Secret</h2>
+    <p class="fact-line">{% if secret_views %}Show, Copy and Replace ask for your password again.{% else %}This entry has no secret.{% endif %}</p></div></div>
+  {% if secret_views or value_views %}
+  <div class="fact-body">
+  {% for f in secret_views %}
+  <div class="field-block" data-field-label="{{ f.label }}">
+    <h3 title="Agents see this field as: {{ f.label }}">{{ f.title }}{% if not f.has_value %} <span class="pill pill-quiet">empty</span>{% endif %}</h3>
     {% if f.description %}<p class="hint">{{ f.description }}</p>{% endif %}
-    {% if f.kind == 'plain' %}
     <div class="value-row">
-      <pre class="mono-value" id="plain-value-{{ loop.index }}">{{ f.value or '' }}</pre>
-      <button type="button" class="btn btn-secondary" data-copy-target="#plain-value-{{ loop.index }}">Copy</button>
+      <pre class="mono-value secret-box" id="secret-output-{{ f.index }}" data-secret-output="{{ f.label }}" data-secret-placeholder="{{ '****' if f.has_value else '' }}">{% if f.has_value %}****{% endif %}</pre>
+      <button type="button" class="btn btn-secondary" data-reveal-entry="{{ entry.id }}" data-reveal-field="{{ f.label }}" data-reveal-target="#secret-output-{{ f.index }}" data-reauth-required="{{ 'true' if reauth_required else 'false' }}">Reveal</button>
+      <button type="button" class="btn btn-secondary" data-hide-secret="#secret-output-{{ f.index }}" disabled>Hide</button>
+      <button type="button" class="btn btn-secondary" data-copy-target="#secret-output-{{ f.index }}" disabled>Copy</button>
+      {% if active %}<a class="btn btn-secondary" href="/entries/{{ entry.id }}?change=secret&amp;field={{ f.label|urlencode }}#secret"><span class="mdi mdi-autorenew" aria-hidden="true"></span>Replace secret</a>{% endif %}
+      <button type="button" class="btn-quiet" data-versions-entry="{{ entry.id }}" data-versions-field="{{ f.label }}" data-expected-revision="{{ entry.revision }}" data-versions-target="#versions-{{ f.index }}">Older versions</button>
     </div>
-    {% else %}
-    <div class="value-row">
-      <pre class="mono-value secret-box" id="secret-output-{{ loop.index }}" data-secret-output="{{ f.label }}" data-secret-placeholder="{{ '****' if f.has_value else '' }}">{% if f.has_value %}****{% endif %}</pre>
-      <button type="button" class="btn btn-secondary" data-reveal-entry="{{ entry.id }}" data-reveal-field="{{ f.label }}" data-reveal-target="#secret-output-{{ loop.index }}" data-reauth-required="{{ 'true' if reauth_required else 'false' }}">Reveal</button>
-      <button type="button" class="btn btn-secondary" data-hide-secret="#secret-output-{{ loop.index }}" disabled>Hide</button>
-      <button type="button" class="btn btn-secondary" data-copy-target="#secret-output-{{ loop.index }}" disabled>Copy</button>
-      <button type="button" class="btn btn-secondary" data-versions-entry="{{ entry.id }}" data-versions-field="{{ f.label }}" data-expected-revision="{{ entry.revision }}" data-versions-target="#versions-{{ loop.index }}">Version history</button>
-    </div>
-    {% call disclosures.disclosure("field-versions-" ~ loop.index, "Version history", summary="Last values of this secret field; loaded on demand") %}
-    <div id="versions-{{ loop.index }}" class="versions-panel" data-versions-for="{{ f.label }}" aria-live="polite"></div>
-    {% endcall %}
+    <div id="versions-{{ f.index }}" class="versions-panel" data-versions-for="{{ f.label }}" aria-live="polite"></div>
+    {% if change == 'secret' and change_field == f.label %}
+    <form method="post" action="/entries/{{ entry.id }}/secret" class="form-stack replace-form" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+      <input type="hidden" name="field" value="{{ f.label }}">
+      <label for="new-secret-{{ f.index }}">New {{ f.title|lower }}</label>
+      <textarea id="new-secret-{{ f.index }}" name="value" rows="2" required autocomplete="off" spellcheck="false" autofocus></textarea>
+      <p class="hint">The value you replace stays in Older versions.</p>
+      <div class="button-row"><button type="submit" class="btn btn-primary">Save new secret</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a></div>
+    </form>
     {% endif %}
   </div>
   {% endfor %}
+  {% for f in value_views %}
+  <div class="field-block" data-field-label="{{ f.label }}">
+    <h3 title="Agents see this field as: {{ f.label }}">{{ f.title }} <span class="pill pill-quiet">not secret</span></h3>
+    {% if f.description %}<p class="hint">{{ f.description }}</p>{% endif %}
+    <div class="value-row">
+      <pre class="mono-value" id="plain-value-{{ f.index }}">{{ f.value }}</pre>
+      <button type="button" class="btn btn-secondary" data-copy-target="#plain-value-{{ f.index }}"><span class="mdi mdi-content-copy" aria-hidden="true"></span>Copy</button>
+    </div>
+  </div>
+  {% endfor %}
+  </div>
+  {% endif %}
 </section>
-</div>
-<section class="card">
-  <h2><span class="mdi mdi-eye-outline" aria-hidden="true"></span> Effective agent access</h2>
-  {% call disclosures.disclosure("disc-entry-effective-access", "Show effective access", persist=True, status=entry.state, summary="Which tokens can reach this entry and what they can do") %}
-    {{ access_matrix(rows=access_rows, subject_heading="Token", scope_note=entry_scope_note) }}
+
+{% if is_api or is_ssh or is_sudo %}
+<section class="fact-card" id="connection" aria-labelledby="connection-title">
+  <div class="fact-head">
+    <div><h2 id="connection-title">{{ "Where the key works" if is_api else "Connection" }}</h2>
+      <p class="fact-line">{% if is_api %}{% if api_host %}The hub sends this key to <span class="mono">{{ api_host }}</span> only.{% else %}No address yet. The hub cannot use this key until you add one.{% endif %}{% elif is_ssh %}{{ 'The server is checked. The hub knows its key.' if host_key and host_key.pinned else 'The server is not checked yet. Open this to test the connection.' }}{% else %}The SSH entry this admin password belongs to.{% endif %}</p></div>
+    {% if active and change != 'connection' %}<a class="btn btn-secondary" href="/entries/{{ entry.id }}?change=connection#connection">{{ 'Change' if is_api or is_sudo else 'Open' }}</a>{% endif %}
+  </div>
+  {% if change == 'connection' %}
+  <div class="fact-body connection-body">
+  {% if is_api %}<p class="hint">Most services need the address only.</p>
+  <p class="hint">The key is sent to this address only. Redirects are not followed.</p>
+  {% set attach = (entry.fields|selectattr('label','equalto','attach_mode')|map(attribute='value')|list|first) or 'bearer' %}
+  {% set base = (entry.fields|selectattr('label','equalto','base_url')|map(attribute='value')|list|first) or '' %}
+  <form method="post" class="form-stack api-form" data-api-endpoint="/api/v1/entries/{{ entry.id }}/api-settings" data-api-method="PATCH" data-reload="true">
+    <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+    <div class="field">
+      <label for="api-base-url">Address of the service</label>
+      <input id="api-base-url" name="base_url" type="url" value="{{ base }}" required>
+    </div>
+    <div class="field">
+      <label for="api-attach-mode">How the key is sent</label>
+      <select id="api-attach-mode" name="attach_mode" data-attach-mode>
+        {% for mode, words in [('bearer', 'The standard way (Bearer). Most services.'), ('basic', 'As a user name and password (Basic)'), ('header', 'In a header that you name'), ('query', 'In the web address. Less safe.')] %}
+        <option value="{{ mode }}" {% if attach == mode %}selected{% endif %}>{{ words }}</option>
+        {% endfor %}
+      </select>
+      <p class="alert alert-warning" id="query-warning" role="note" hidden>Query parameters can appear in server logs and browser history. Prefer a header where the service allows it.</p>
+    </div>
+    {% set api_options = {} %}
+    {% for label in ['header_name', 'custom_header_name', 'header_prefix', 'query_param_name', 'username'] %}
+    {% set _ = api_options.update({label: (fields|selectattr('label','equalto',label)|selectattr('kind','equalto','plain')|map(attribute='value')|list|first) or ''}) %}
+    {% endfor %}
+    <div class="field" data-attach-for="header"><label for="api-header-name">Header name</label><input id="api-header-name" name="header_name" type="text" placeholder="X-API-Key" value="{{ api_options.header_name or api_options.custom_header_name }}" data-clearable></div>
+    <div class="field" data-attach-for="header"><label for="api-header-prefix">Text before the key (optional)</label><input id="api-header-prefix" name="header_prefix" type="text" value="{{ api_options.header_prefix }}" data-clearable></div>
+    <div class="field" data-attach-for="query"><label for="api-query-name">Name in the web address</label><input id="api-query-name" name="query_param_name" type="text" placeholder="api_key" value="{{ api_options.query_param_name }}" data-clearable></div>
+    <div class="field" data-attach-for="basic"><label for="api-username">User name</label><input id="api-username" name="username" type="text" value="{{ api_options.username }}" data-clearable></div>
+    <button type="submit" class="btn btn-primary">Save connection</button>
+  </form>
+  {% call disclosures.disclosure("disc-api-call", "Send a test call", persist=True, summary="See if the key works") %}
+  <form method="post" class="form-stack api-form" data-api-endpoint="/api/v1/entries/{{ entry.id }}/api-call" data-api-method="POST" data-output="#api-call-output">
+    <div class="field"><label for="call-field">Secret field</label>
+      <select id="call-field" name="field">
+        <option value="">Default token field</option>
+        {% for f in secret_fields %}<option value="{{ f.label }}">{{ f.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field"><label for="call-method">Method</label><input id="call-method" name="method" type="text" value="GET"></div>
+    <div class="field"><label for="call-path">Path</label><input id="call-path" name="path" type="text" value="/"></div>
+    <div class="field"><label for="call-query">Query (JSON object, optional)</label><textarea id="call-query" name="query" rows="2" data-type="json"></textarea></div>
+    <div class="field"><label for="call-headers">Headers (JSON object, optional)</label><textarea id="call-headers" name="headers" rows="2" data-type="json"></textarea></div>
+    <div class="field"><label for="call-body">Body (optional)</label><textarea id="call-body" name="body" rows="3"></textarea></div>
+    <button type="submit" class="btn btn-primary">Send API call</button>
+    <pre class="mono-value" id="api-call-output" aria-live="polite"></pre>
+  </form>
   {% endcall %}
-</section>
-{% if is_ssh %}
-<section class="card">
-  <h2>SSH access</h2>
+{% endif %}
+  {% if is_ssh %}
   <p class="guidance">{{ spec.guidance }}</p>
   {% if host_key %}
   <div class="status-box" id="host-key-status">
@@ -122,7 +243,7 @@
   <div id="ssh-public-key" class="status-box" aria-live="polite"></div>
   <ul class="warning-list" id="ssh-public-key-box" hidden>
     <li><button type="button" class="btn btn-secondary" data-copy-target="#ssh-public-key-text">Copy public key</button>
-      <button type="button" class="btn btn-secondary" data-copy-target="#ssh-instruction-text">Copy agent instruction</button></li>
+      <span class="copy-pair"><button type="button" class="btn btn-secondary" data-copy-target="#ssh-instruction-text"><span class="mdi mdi-content-copy" aria-hidden="true"></span>Copy agent instruction</button><button type="button" class="btn-inspect" data-inspect="#ssh-instruction-text" data-inspect-title="Instruction for your agent" aria-label="Inspect prompt" title="Inspect prompt"><span class="mdi mdi-eye-outline" aria-hidden="true"></span></button></span></li>
   </ul>
   <pre class="mono-value" id="ssh-public-key-text" hidden></pre>
   <pre class="mono-value" id="ssh-instruction-text" hidden></pre>
@@ -138,7 +259,8 @@
   {% call disclosures.disclosure("disc-ssh-settings", "SSH operation settings", persist=True, summary="Sudo allowance and the sudo password") %}
   <form method="post" class="form-stack api-form" data-api-endpoint="/api/v1/entries/{{ entry.id }}/ssh-settings" data-api-method="PATCH" data-reload="true">
     <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
-    <label class="checkbox"><input type="checkbox" name="allow_sudo" data-type="bool"> Allow sudo</label>
+    {% set sudo_value = (fields|selectattr('label','equalto','allow_sudo')|selectattr('kind','equalto','plain')|map(attribute='value')|list|first) or '' %}
+    <label class="checkbox"><input type="checkbox" name="allow_sudo" data-type="bool" {% if sudo_value|trim|lower in ['1', 'true', 'yes', 'on'] %}checked{% endif %}> Allow sudo</label>
     <div class="field">
       <label for="ssh-sudo-password">Sudo password</label>
       <input id="ssh-sudo-password" type="password" name="sudo_password" autocomplete="new-password">
@@ -156,11 +278,8 @@
     <pre class="mono-value" id="ssh-run-output" aria-live="polite"></pre>
   </form>
   {% endcall %}
-</section>
 {% endif %}
-{% if is_sudo %}
-<section class="card">
-  <h2>Sudo / Linux admin</h2>
+  {% if is_sudo %}
   <p class="guidance">{{ spec.guidance }}</p>
   <form method="post" class="form-stack api-form" data-api-endpoint="/api/v1/entries/{{ entry.id }}/ssh-settings" data-api-method="PATCH" data-reload="true">
     <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
@@ -175,86 +294,82 @@
     </div>
     <button type="submit" class="btn btn-primary">Save link</button>
   </form>
+{% endif %}
+  <div class="button-row"><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Done</a></div>
+  </div>
+  {% endif %}
 </section>
 {% endif %}
-{% if is_api %}
-<section class="card">
-  <h2>API settings</h2>
-  <p class="hint">The base URL host is the only host this token may ever be sent to. Redirects are not followed.</p>
-  {% set attach = (entry.fields|selectattr('label','equalto','attach_mode')|map(attribute='value')|list|first) or 'bearer' %}
-  {% set base = (entry.fields|selectattr('label','equalto','base_url')|map(attribute='value')|list|first) or '' %}
-  <form method="post" class="form-stack api-form" data-api-endpoint="/api/v1/entries/{{ entry.id }}/api-settings" data-api-method="PATCH" data-reload="true">
+
+<section class="fact-card" id="details" aria-labelledby="details-title">
+  <div class="fact-head">
+    <div><h2 id="details-title">Details</h2>
+      <p class="fact-line">{{ spec.display_name }}{% if entry.environment %} · {{ entry.environment }}{% endif %}{% if entry.aliases %} · <span class="pill">{{ entry.aliases|length }} other {{ 'name' if entry.aliases|length == 1 else 'names' }}</span>{% endif %}{% if entry.usage_notes %} · notes for agents{% endif %}{% if ip_address %} · <span class="mono">{{ ip_address }}</span>{% endif %}</p></div>
+    {% if active and change != 'details' %}<a class="btn btn-secondary" href="/entries/{{ entry.id }}?change=details#details">Change</a>{% endif %}
+  </div>
+  {% if change == 'details' %}
+  <form method="post" action="/entries/{{ entry.id }}/details" class="fact-body form-stack" id="details-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
-    <div class="field">
-      <label for="api-base-url">Base URL</label>
-      <input id="api-base-url" name="base_url" type="url" value="{{ base }}" required>
+    {% for f in detail_fields %}
+    <div class="field"><label for="plain-{{ loop.index }}">{{ f.title }} <span class="pill pill-quiet">not secret</span></label>
+      <input id="plain-{{ loop.index }}" type="text" name="plain__{{ f.label }}" value="{{ f.value }}" autocomplete="off"{% if f.required %} required{% endif %}></div>
+    {% endfor %}
+    <div class="field"><label for="aliases">Other names</label>
+      <textarea id="aliases" name="aliases" rows="2" aria-describedby="aliases-help">{{ entry.aliases|join('\n') }}</textarea>
+      <p class="hint" id="aliases-help">One on each line. Agents can find the entry by these names.</p></div>
+    <div class="field"><label for="usage_notes">Notes for agents</label>
+      <textarea id="usage_notes" name="usage_notes" rows="2" aria-describedby="notes-help">{{ entry.usage_notes }}</textarea>
+      <p class="hint" id="notes-help">Advice only. Notes are never a permission.</p></div>
+    <div class="field"><label for="environment">Where it is used</label>
+      <select id="environment" name="environment"><option value="">Not set</option>
+        {% for env in environments %}<option value="{{ env }}" {% if entry.environment == env %}selected{% endif %}>{{ env }}</option>{% endfor %}
+      </select></div>
+    {% if own_fields %}
+    <fieldset class="own-fields"><legend>Fields you added</legend>
+      {% for f in own_fields %}
+      <label class="checkbox"><input type="checkbox" name="remove_fields" value="{{ f.label }}"> Remove “{{ f.label }}”{% if f.kind == 'secret' %} and its secret{% endif %}</label>
+      {% endfor %}
+    </fieldset>
+    {% endif %}
+    <div class="custom-fields">
+      <template>{{ custom_row() }}</template>
+      <button type="button" class="btn-quiet" data-add-custom-row>Add one more field</button>
     </div>
-    <div class="field">
-      <label for="api-attach-mode">Attach mode</label>
-      <select id="api-attach-mode" name="attach_mode" data-attach-mode>
-        {% for mode in ['bearer', 'basic', 'header', 'query'] %}
-        <option value="{{ mode }}" {% if attach == mode %}selected{% endif %}>{{ mode }}</option>
-        {% endfor %}
-      </select>
-      <p class="alert alert-warning" id="query-warning" role="note" hidden>Query parameters can appear in server logs and browser history. Prefer a header where the service allows it.</p>
-    </div>
-    {% call disclosures.disclosure("disc-api-advanced", "Advanced attach options", persist=True, summary="Header name and prefix, query parameter name, basic auth username") %}
-    <div class="field"><label for="api-header-name">Custom header name</label><input id="api-header-name" name="header_name" type="text"></div>
-    <div class="field"><label for="api-header-prefix">Header prefix</label><input id="api-header-prefix" name="header_prefix" type="text"></div>
-    <div class="field"><label for="api-query-name">Query parameter name</label><input id="api-query-name" name="query_param_name" type="text" placeholder="api_key"></div>
-    <div class="field"><label for="api-username">Basic auth username</label><input id="api-username" name="username" type="text"></div>
-    {% endcall %}
-    <label class="checkbox"><input type="checkbox" name="allow_writes" data-type="bool"> Allow writes (non-GET/HEAD)</label>
-    <button type="submit" class="btn btn-primary">Save API settings</button>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a>
+      <a class="btn-quiet" href="/entries/{{ entry.id }}/edit">Field order and field descriptions</a></div>
   </form>
-  {% call disclosures.disclosure("disc-api-call", "Owner API call runner", persist=True, summary="Send one authenticated request through the hub") %}
-  <form method="post" class="form-stack api-form" data-api-endpoint="/api/v1/entries/{{ entry.id }}/api-call" data-api-method="POST" data-output="#api-call-output">
-    <div class="field"><label for="call-field">Secret field</label>
-      <select id="call-field" name="field">
-        <option value="">Default token field</option>
-        {% for f in secret_fields %}<option value="{{ f.label }}">{{ f.label }}</option>{% endfor %}
-      </select>
-    </div>
-    <div class="field"><label for="call-method">Method</label><input id="call-method" name="method" type="text" value="GET"></div>
-    <div class="field"><label for="call-path">Path</label><input id="call-path" name="path" type="text" value="/"></div>
-    <div class="field"><label for="call-query">Query (JSON object, optional)</label><textarea id="call-query" name="query" rows="2" data-type="json"></textarea></div>
-    <div class="field"><label for="call-headers">Headers (JSON object, optional)</label><textarea id="call-headers" name="headers" rows="2" data-type="json"></textarea></div>
-    <div class="field"><label for="call-body">Body (optional)</label><textarea id="call-body" name="body" rows="3"></textarea></div>
-    <button type="submit" class="btn btn-primary">Send API call</button>
-    <pre class="mono-value" id="api-call-output" aria-live="polite"></pre>
-  </form>
-  {% endcall %}
+  {% endif %}
+  <details class="real-access" id="disc-entry-metadata"><summary>See all details</summary>
+  <dl class="meta-grid">
+    <dt>Type</dt><dd>{{ spec.display_name }} ({{ entry.type }})</dd>
+    <dt>Where it is used</dt><dd>{{ entry.environment or '—' }}</dd>
+    <dt>State</dt><dd>{{ entry.state }}</dd>
+    <dt>Revision</dt><dd>{{ entry.revision }}</dd>
+    <dt>Allowed modes</dt><dd>{{ entry.allowed_modes|sort|join(', ') }}</dd>
+    <dt>Other names</dt><dd>{{ entry.aliases|join(', ') or '—' }}</dd>
+    <dt>IP address</dt><dd>{{ ip_address or '—' }}</dd>
+    <dt>Notes for agents</dt><dd>{{ entry.usage_notes or '—' }}</dd>
+    <dt>Allowed tokens</dt><dd>{% if allowed_token_names is none %}All active tokens{% elif allowed_token_names %}{{ allowed_token_names|join(', ') }}{% else %}None{% endif %}</dd>
+    <dt>Created</dt><dd>{{ entry.created_at|localtime }}</dd>
+    <dt>Updated</dt><dd>{{ entry.updated_at|localtime }}</dd>
+    <dt>Last used</dt><dd>{{ entry.last_used_at|localtime }} by {{ entry.last_used_by_token or '—' }}</dd>
+  </dl>
+  </details>
 </section>
-{% endif %}
-<section class="card">
-  <h2>State</h2>
-  {% if entry.state == 'active' %}
-  <p class="hint">Retiring hides this entry from agents. You can reactivate it later.</p>
+
+<div class="danger-zone">
+  {% if active %}
+  <p>Retire hides this entry from all tools. You can bring it back from Settings.</p>
   <form method="post" action="/entries/{{ entry.id }}/retire" class="inline-form" data-confirm="Retire this entry? Agents will no longer see it.">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
     <button type="submit" class="btn btn-danger">Retire entry</button>
   </form>
   {% else %}
-  <p class="hint">This entry is retired and hidden from agents. Reactivating makes it visible to agents again.</p>
-  <form method="post" action="/entries/{{ entry.id }}/reactivate" class="inline-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
-    <button type="submit" class="btn btn-primary">Reactivate entry</button>
-  </form>
+  <p>Delete this entry for good. Use this when a secret must not stay in the hub.</p>
+  <a class="btn btn-danger" href="/entries/{{ entry.id }}/delete">Delete for good</a>
   {% endif %}
-</section>
-{% if pending_retirements %}
-<section class="card" aria-labelledby="pending-retirements-title">
-  <h2 id="pending-retirements-title"><span class="mdi mdi-playlist-check" aria-hidden="true"></span> Pending retirement requests</h2>
-  <p class="hint">An agent asked for this entry to be retired. Review requests on the <a href="/retirement-requests?status=pending">Retirement review</a> page.</p>
-  <ul class="pending-list">
-    {% for r in pending_retirements %}
-    <li><strong>{{ r.token_name or 'unknown token' }}</strong> requested retirement {{ r.created_at|localtime }}{% if r.reason %}: “{{ r.reason }}”{% endif %}</li>
-    {% endfor %}
-  </ul>
-  <p><a class="btn btn-secondary" href="/retirement-requests?status=pending">Open retirement review</a></p>
-</section>
-{% endif %}
+</div>
 </div>
 {% endblock %}

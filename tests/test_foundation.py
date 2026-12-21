@@ -62,7 +62,7 @@ class MutableClock:
 
 def test_migration_adds_foundation_tables(vault: Vault) -> None:
     db = vault._require_unlocked()
-    assert db.schema_version == 7
+    assert db.schema_version == 8
     tables = {
         r["name"]
         for r in db.query("SELECT name FROM sqlite_master WHERE type = 'table'")

@@ -133,8 +133,11 @@ def test_curl_temporary_ca_cannot_mask_missing_trust(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux NSS")
+@pytest.mark.parametrize(
+    "nickname", ["Giljo Agent Password HUB Local CA", "GiljoAI Password Hub Local CA"]
+)
 def test_nss_existing_nickname_never_replaced(
-    station: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    station: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nickname: str,
 ) -> None:
     ca = ensure_tls(tmp_path / "target").ca_cert_path
     other = ensure_tls(tmp_path / "other").ca_cert_path
@@ -145,11 +148,15 @@ def test_nss_existing_nickname_never_replaced(
 
     def cli(*args: str) -> str:
         assert "-L" in args and "-A" not in args
-        return other.read_text() if "-a" in args else "GiljoAI Password Hub Local CA"
+        return installed.read_text() if "-a" in args else nickname
 
     monkeypatch.setattr(station, "run", cli)
+    installed = other
     with pytest.raises(station.SetupError, match="Different CA"):
         station.trust_nss(tmp_path, "https://127.0.0.1:8443", ca, "verified")
+    # The same CA is accepted under either name, so a renamed hub needs no new trust.
+    installed = ca
+    station.trust_nss(tmp_path, "https://127.0.0.1:8443", ca, "verified")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")

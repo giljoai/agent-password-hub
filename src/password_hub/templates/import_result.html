@@ -1,8 +1,11 @@
 {% extends "base.html" %}
+{% from "parts.html" import import_steps %}
 {% block content %}
 <div class="workflow">
-<p class="wf-step">Step 3 of 3 · Results</p>
 <h1>Import complete</h1>
+{{ import_steps(3) }}
+<p class="lead">No tool can use the new entries yet. Open each one to choose who can use it.</p>
+{% if skipped_files %}<section class="card"><h2>Files not read ({{ skipped_files|length }})</h2><ul>{% for f in skipped_files %}<li>{{ f }}</li>{% endfor %}</ul></section>{% endif %}
 <div class="wf-grid wf-results">
   {% for label, names in [('Created', created), ('Updated', updated), ('Skipped', skipped), ('Retired', retired)] %}
   <section class="card">

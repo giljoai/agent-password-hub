@@ -1,4 +1,4 @@
-"""FastAPI application factory for the GiljoAI Agent Password Hub HTTP API.
+"""FastAPI application factory for the Giljo Agent Password HUB HTTP API.
 
 The app exposes the owner API under ``/api/v1``. Other routers (the Streamable
 HTTP MCP endpoint and the one-time fetch endpoint) can be added by passing them
@@ -11,29 +11,36 @@ same vault instance and rate limiters.
 
 from __future__ import annotations
 
-import logging
 import os
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import owner_api, website
-from .api_deps import get_state
-from .errors import HubError
+from .api_deps import get_state, signed_in
+from .errors import (
+    UNAVAILABLE_STATUS,
+    HubError,
+    keep_error_text_out_of_the_log,
+    logger,
+    type_and_place,
+)
 from .hub_state import AppConfig, HubState
 from .vault import Vault
 
-logger = logging.getLogger(__name__)
-
 ERROR_STATUS: dict[str, int] = {
+    **UNAVAILABLE_STATUS,
     "HUB_ERROR": 500,
-    "HUB_LOCKED": 423,
+    "ACTION_NOT_RECORDED": 500,
     "VALIDATION_ERROR": 400,
     "UNKNOWN_TYPE": 400,
     "CONFIRM_REQUIRED": 400,
@@ -47,8 +54,10 @@ ERROR_STATUS: dict[str, int] = {
     "BACKUP_FAILED": 400,
     "BACKUP_WRONG_KEY": 400,
     "BACKUP_CORRUPT": 400,
+    "BACKUP_NOT_SAVED": 500,
+    "BACKUP_OFF": 409,
+    "BACKUP_RUNNING": 409,
     "IMPORT_ERROR": 400,
-    "INSECURE_KEY_FILE": 400,
     "LINK_GONE": 410,
     "CSRF_FAILED": 403,
     "REAUTH_REQUIRED": 401,
@@ -86,7 +95,11 @@ _SECURITY_HEADERS = {
 
 # Token grants, the retirement decision queue, scoped maintenance and explicit
 # token entry_scope are additive owner API changes; v1 stays valid.
-OWNER_API_VERSION = "1.2.0"
+# 2.0.0 removes POST /auth/unlock-keyfile on purpose: a key file opens the vault
+# at process start and never signs anyone in. All other v1 paths are unchanged.
+# Automatic backup (POST /backup/now and a settings block) is additive, and so is the
+# end of a token (PATCH /tokens/{id}/expiry, expires_in_days, expires_at and state).
+OWNER_API_VERSION = "2.0.0"
 MCP_CONTRACT_VERSION = "2026-12-scoped-maintenance-1"
 
 
@@ -112,6 +125,52 @@ def _hub_error_response(exc: HubError) -> JSONResponse:
     return _error_response(status_code, exc.code, exc.message, exc.details)
 
 
+def _too_large() -> JSONResponse:
+    return _error_response(413, "PAYLOAD_TOO_LARGE", "Request body is too large")
+
+
+def _unhandled_error_response(exc: Exception) -> JSONResponse:
+    logger.error("Unhandled API error: %s", type_and_place(exc))
+    return _error_response(500, "HUB_ERROR", "Internal server error")
+
+
+# For whoever is not signed in. A value has at most 1 MiB, and JSON can make it longer.
+STRANGER_BODY_BYTES = 2 * 1024 * 1024
+# These check the sender before they read the body.
+_CHECKED_BEFORE_READING = {"/api/v1/backup/restore", "/mcp"}
+
+
+class _BodyLimit:
+    """Refuses a body above the limit, and stops reading there if the client did not tell
+    its size. Only an owner may send a large one, so that strangers cannot fill the memory."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self._app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        request = Request(scope)
+        limit = self._max_bytes
+        if request.url.path not in _CHECKED_BEFORE_READING and not signed_in(request):
+            limit = min(limit, STRANGER_BODY_BYTES)
+        told = request.headers.get("content-length", "")
+        if told.isdecimal() and int(told) > limit:
+            await _too_large()(scope, receive, send)
+            return
+        size = 0
+
+        async def limited() -> Message:
+            nonlocal size
+            message = await receive()
+            size += len(message.get("body") or b"")
+            return message if size <= limit else {"type": "http.disconnect"}
+
+        await self._app(scope, limited, send)
+
+
 def create_app(
     *,
     vault: Vault | None = None,
@@ -135,8 +194,18 @@ def create_app(
         vault = Vault(config.db_path)
     state = HubState(vault, config)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        keep_error_text_out_of_the_log()  # here, because uvicorn has set up its log by now
+        state.backups.start()  # does nothing without a backup folder
+        try:
+            yield
+        finally:
+            await run_in_threadpool(state.backups.stop)
+
     app = FastAPI(
-        title="GiljoAI Agent Password Hub API",
+        title="Giljo Agent Password HUB API",
+        lifespan=lifespan,
         version=OWNER_API_VERSION,
         docs_url=None,
         redoc_url=None,
@@ -152,27 +221,30 @@ def create_app(
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next: Any) -> Any:
-        content_length = request.headers.get("content-length")
-        if content_length:
-            try:
-                size = int(content_length)
-            except ValueError:
-                size = 0
-            if size > state.config.max_body_bytes:
-                return _error_response(
-                    413, "PAYLOAD_TOO_LARGE", "Request body is too large"
-                )
         try:
             response = await call_next(request)
         except HubError as exc:
             return _hub_error_response(exc)
+        except ClientDisconnect:  # from _BodyLimit; a client that really left reads nothing
+            return _too_large()
+        except Exception as exc:
+            # Answer here: an error that leaves the app is logged by uvicorn with its
+            # text, and that text can quote a value such as a password in an address.
+            return _unhandled_error_response(exc)
         for key, value in _SECURITY_HEADERS.items():
             response.headers.setdefault(key, value)
         return response
 
+    app.add_middleware(_BodyLimit, max_bytes=config.max_body_bytes)
+
     @app.exception_handler(HubError)
-    async def hub_error_handler(request: Request, exc: HubError) -> JSONResponse:
-        del request
+    async def hub_error_handler(request: Request, exc: HubError) -> Response:
+        if (
+            exc.code in UNAVAILABLE_STATUS
+            and "text/html" in request.headers.get("accept", "")
+            and not request.url.path.startswith("/api/")
+        ):
+            return website.unavailable_page(request, exc.message, UNAVAILABLE_STATUS[exc.code])
         return _hub_error_response(exc)
 
     @app.exception_handler(RequestValidationError)
@@ -213,11 +285,10 @@ def create_app(
     @app.exception_handler(Exception)
     async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
         del request
-        logger.error("Unhandled API error: %s", type(exc).__name__)
-        return _error_response(500, "HUB_ERROR", "Internal server error")
+        return _unhandled_error_response(exc)
 
     @app.get("/healthz", include_in_schema=False)
-    def healthz(request: Request) -> dict[str, Any]:
+    async def healthz(request: Request) -> dict[str, Any]:
         hub: HubState = get_state(request)
         return {"status": "ok", "locked": hub.vault.locked}
 
@@ -259,33 +330,33 @@ def create_full_app(
     return app
 
 
-def create_app_from_env() -> FastAPI:
-    """Factory for ``uvicorn --factory password_hub.app:create_app_from_env``."""
+def _start_from_env(factory: Callable[..., FastAPI]) -> FastAPI:
+    """Build an app from the environment and make the one automatic opening attempt."""
     db_path = os.environ.get("GPH_DB_PATH")
     if not db_path:
         raise RuntimeError("GPH_DB_PATH is required")
     key_file = os.environ.get("GPH_KEY_FILE_PATH")
+    backup_dir = os.environ.get("GPH_BACKUP_DIR", "").strip()
     secure_env = os.environ.get("GPH_SECURE_COOKIES", "1").strip().lower()
     secure_cookies = secure_env not in {"0", "false", "no", "off"}
-    config = AppConfig(
-        db_path=Path(db_path),
-        key_file_path=Path(key_file) if key_file else None,
-        secure_cookies=secure_cookies,
+    app = factory(
+        config=AppConfig(
+            db_path=Path(db_path),
+            key_file_path=Path(key_file) if key_file else None,
+            backup_dir=Path(backup_dir).absolute() if backup_dir else None,
+            secure_cookies=secure_cookies,
+        )
     )
-    return create_app(config=config)
+    hub: HubState = app.state.hub
+    hub.open_at_startup()
+    return app
+
+
+def create_app_from_env() -> FastAPI:
+    """Factory for ``uvicorn --factory password_hub.app:create_app_from_env``."""
+    return _start_from_env(create_app)
 
 
 def create_full_app_from_env() -> FastAPI:
     """Factory for the full hub app (owner API + fetch endpoint + MCP endpoint)."""
-    db_path = os.environ.get("GPH_DB_PATH")
-    if not db_path:
-        raise RuntimeError("GPH_DB_PATH is required")
-    key_file = os.environ.get("GPH_KEY_FILE_PATH")
-    secure_env = os.environ.get("GPH_SECURE_COOKIES", "1").strip().lower()
-    secure_cookies = secure_env not in {"0", "false", "no", "off"}
-    config = AppConfig(
-        db_path=Path(db_path),
-        key_file_path=Path(key_file) if key_file else None,
-        secure_cookies=secure_cookies,
-    )
-    return create_full_app(config=config)
+    return _start_from_env(create_full_app)

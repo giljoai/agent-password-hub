@@ -20,7 +20,7 @@ SERVER_CERT_NAME = "server.crt"
 SERVER_KEY_NAME = "server.key"
 CA_VALIDITY_DAYS = 3650
 SERVER_VALIDITY_DAYS = 825
-CA_COMMON_NAME = "GiljoAI Agent Password Hub Local CA"
+CA_COMMON_NAME = "Giljo Agent Password HUB Local CA"
 
 
 @dataclass(frozen=True)

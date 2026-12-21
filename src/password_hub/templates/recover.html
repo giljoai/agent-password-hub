@@ -1,8 +1,11 @@
 {% extends "base.html" %}
+{% set error_in_card = true %}
 {% block content %}
-<div class="workflow wf-auth card">
-<h1><span class="mdi mdi-key-outline" aria-hidden="true"></span> Recover with recovery key <a class="help-link" href="/help#troubleshooting" aria-label="Help: the recovery key and a locked vault"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
-<p>Recovery sets a new owner password, issues a new recovery key and ends all sessions. Encrypted data and agent tokens are kept.</p>
+<div class="auth-wrap">
+<div class="auth-brand"><img src="/static/brand/gil-key.svg" alt="" width="59" height="29"><strong>Agent Password Hub</strong></div>
+<section class="auth-card">
+<h1>Use the recovery key <a class="help-link" href="/help#backup-and-recovery" aria-label="Help: the recovery key"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
+<p class="auth-line">You choose a new password. Your entries and tools stay. Everybody is signed out, and you get a new recovery key.</p>
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}{% if message %} {{ message }}{% endif %}</div>{% endif %}
 <form method="post" action="/recover" class="form-stack">
   <div class="field">
@@ -13,8 +16,14 @@
     <label for="new_password">New owner password</label>
     <input type="password" id="new_password" name="new_password" autocomplete="new-password" required>
   </div>
-  <button type="submit" class="btn btn-primary">Recover hub</button>
+  <div class="field">
+    <label for="new_password_again">Type it again</label>
+    <input type="password" id="new_password_again" name="new_password_again" autocomplete="new-password" required>
+  </div>
+  <button type="submit" class="btn btn-primary auth-wide">Next: your new recovery key</button>
 </form>
-<div class="wf-links"><a href="/sign-in">Back to sign in</a></div>
+<p class="auth-alt"><a href="/sign-in">Back to sign in</a></p>
+</section>
+<p class="auth-foot"><a href="/help">Help</a> works without signing in.</p>
 </div>
 {% endblock %}

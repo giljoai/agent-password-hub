@@ -423,7 +423,7 @@ def test_ssh_and_api_pages_wire_real_endpoints_and_render_no_secrets(
     assert ssh.status_code == 303
     ssh_id = re.search(r"/entries/([0-9a-f-]+)", ssh.headers["location"]).group(1)  # type: ignore[union-attr]
 
-    detail = client.get(f"/entries/{ssh_id}")
+    detail = client.get(f"/entries/{ssh_id}?change=connection")
     assert detail.status_code == 200
     assert KEY_CANARY not in detail.text
     assert "VERIFYKEYCANARY" not in detail.text
@@ -465,11 +465,61 @@ def test_ssh_and_api_pages_wire_real_endpoints_and_render_no_secrets(
     assert KEY_CANARY not in gen.text
 
     api_id = create_api_entry_website(client, csrf, name="API Verify")
-    api_detail = client.get(f"/entries/{api_id}")
+    api_detail = client.get(f"/entries/{api_id}?change=connection")
     assert api_detail.status_code == 200
     assert CANARY not in api_detail.text
     assert f"/api/v1/entries/{api_id}/api-settings" in api_detail.text
     assert f"/api/v1/entries/{api_id}/api-call" in api_detail.text
+
+
+@pytest.mark.parametrize(
+    ("entry_type", "setting", "endpoint"),
+    [
+        ("api_key_or_token", "allow_writes", "api-settings"),
+        ("ssh_access", "allow_sudo", "ssh-settings"),
+    ],
+)
+def test_operation_permission_checkbox_reflects_saved_setting(
+    site: tuple[TestClient, Any, str],
+    entry_type: str,
+    setting: str,
+    endpoint: str,
+) -> None:
+    client, app, csrf = site
+    if entry_type == "api_key_or_token":
+        entry_id = create_api_entry_website(client, csrf)
+    else:
+        entry_id = app.state.hub.vault.create_entry(
+            name="Synthetic SSH",
+            entry_type=entry_type,
+            fields=[
+                {"label": "host", "kind": "plain", "value": "host.example.test"},
+                {"label": "username", "kind": "plain", "value": "demo"},
+                {"label": "private_key", "kind": "secret", "value": KEY_CANARY},
+            ],
+        ).id
+
+    def checked() -> bool:
+        card = "access" if setting == "allow_writes" else "connection"
+        response = client.get(f"/entries/{entry_id}?change={card}")
+        assert response.status_code == 200
+        checkbox = re.search(rf'<input\b[^>]*\bname="{setting}"[^>]*>', response.text)
+        assert checkbox
+        assert CANARY not in response.text
+        assert KEY_CANARY not in response.text
+        return re.search(r"\schecked(?:\s|=|>)", checkbox.group()) is not None
+
+    assert not checked()
+    for enabled in (True, True, False):
+        entry = app.state.hub.vault.get_entry(entry_id)
+        saved = client.patch(
+            f"/api/v1/entries/{entry_id}/{endpoint}",
+            headers={CSRF: csrf},
+            json={"expected_revision": entry.revision, setting: enabled},
+        )
+        assert saved.status_code == 200, saved.text
+        assert checked() is enabled
+        assert checked() is enabled  # A second page load must retain the saved state.
 
 
 def test_token_shown_once_and_only_hash_stored(site: tuple[TestClient, Any, str]) -> None:
@@ -517,10 +567,18 @@ def test_no_external_assets_no_store_headers_and_api_not_weakened(
         "/activity",
     ]
     external = re.compile(r'(?:src|href)\s*=\s*["\'](https?:)?//', re.IGNORECASE)
+    # The one outside link: the maker's site in the footer.
+    # It loads nothing, and it does not tell that site the address of this hub.
+    maker = (
+        '<a class="footer-site" href="https://giljo.ai" rel="noopener noreferrer" '
+        'target="_blank">giljo.ai</a>'
+    )
     for path in pages:
         response = client.get(path, follow_redirects=False)
         assert response.status_code in {200, 303}, path
-        html = response.text
+        if response.status_code == 200:
+            assert response.text.count(maker) == 1, path
+        html = response.text.replace(maker, "")
         assert not external.search(html), (path, external.search(html))
         assert "<iframe" not in html.lower()
         assert response.headers.get("cache-control") == "no-store", path
@@ -567,7 +625,7 @@ def test_website_login_rate_limit_honored(tmp_path: Path) -> None:
             assert wrong.status_code == 401
         blocked = client.post("/sign-in", data={"password": PASSWORD}, follow_redirects=False)
         assert blocked.status_code == 401
-        assert "Too many attempts" in blocked.text
+        assert "Too many tries" in blocked.text
         assert "gph_session" not in client.cookies
     finally:
         client.close()

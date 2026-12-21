@@ -1,8 +1,8 @@
 services:
   hub:
     build: .
-    image: ${GPH_IMAGE:-giljoai-agent-password-hub:1.0.0rc1}
-    container_name: giljoai-agent-password-hub
+    image: ${GPH_IMAGE:-giljo-agent-password-hub:1.0.0rc1}
+    container_name: giljo-agent-password-hub
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -26,9 +26,14 @@ services:
       GPH_TLS_CERT_PATH: ${GPH_TLS_CERT_PATH:-}
       GPH_TLS_KEY_PATH: ${GPH_TLS_KEY_PATH:-}
       GPH_KEY_FILE_PATH: ${GPH_KEY_FILE_PATH:-/keyfile/hub.key}
+      GPH_BACKUP_HOST_DIR: ${GPH_BACKUP_HOST_DIR:-}
     volumes:
       - gph-data:/data
       - gph-keyfile:/keyfile
+      # Automatic backup is off until .env sets GPH_BACKUP_HOST_DIR to the full path
+      # of a folder on the host. Without it, gph-backup stays empty and unused.
+      - ${GPH_BACKUP_HOST_DIR:-gph-backup}:/backup
 volumes:
   gph-data:
   gph-keyfile:
+  gph-backup:

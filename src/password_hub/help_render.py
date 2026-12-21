@@ -29,10 +29,15 @@ import re
 from dataclasses import dataclass
 
 _PROMPT_BUTTON = (
-    '<button type="button" class="btn btn-secondary btn-sm help-copy" '
-    'data-copy-target="#{target}">Copy instructions</button>'
+    '<span class="copy-pair"><button type="button" class="btn btn-secondary btn-sm help-copy" '
+    'data-copy-target="#{target}"><span class="mdi mdi-content-copy" aria-hidden="true"></span>'
+    "Copy instructions</button>"
+    '<button type="button" class="btn-inspect" data-inspect="#{target}" '
+    'data-inspect-title="Instructions" aria-label="Inspect prompt" title="Inspect prompt">'
+    '<span class="mdi mdi-eye-outline" aria-hidden="true"></span></button></span>'
 )
 _HEADING_TAGS = {1: "h2", 2: "h3", 3: "h4"}
+_FIXED_ID = re.compile(r"\s*\{#([a-z0-9][a-z0-9-]*)\}$")
 # Fragments only: a fixed safe charset, no slashes, backslashes or whitespace.
 _FRAGMENT_TARGET = re.compile(r"^[A-Za-z0-9._~-]+$")
 
@@ -153,7 +158,13 @@ def render_help(source: str) -> tuple[str, list[HelpHeading]]:
             flush_blocks()
             level = len(heading.group(1))
             title = heading.group(2).strip()
-            slug = _slug(title)
+            # "# Plain title {#old-id}" keeps an older link name working.
+            fixed = _FIXED_ID.search(title)
+            if fixed:
+                title = title[: fixed.start()].rstrip()
+                slug = fixed.group(1)
+            else:
+                slug = _slug(title)
             while slug in seen_ids:
                 slug += "-x"
             seen_ids.add(slug)

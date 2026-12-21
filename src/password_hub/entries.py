@@ -597,6 +597,46 @@ class EntryStore:
                 raise read_revision_conflict(conn, entry_id, expected_revision)
         return self.get(entry_id)
 
+    def delete(self, entry_id: str, *, expected_revision: int, confirm_name: str) -> Entry:
+        """Delete a retired entry for good: its fields, secret versions and links.
+
+        Returns the entry as it was, for the activity record. Backups made before
+        this call still hold it; the owner page says so.
+        """
+        entry = self.get(entry_id)
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+            if not row:
+                raise NotFoundError("Entry not found")
+            current_revision = int(row["revision"])
+            if current_revision != expected_revision:
+                raise revision_conflict(expected_revision, current_revision)
+            if row["state"] != "retired":
+                raise ValidationError("Retire the entry first. Only a retired entry can be deleted")
+            if not isinstance(confirm_name, str) or confirm_name.strip() != row["name"]:
+                raise ValidationError("Type the exact entry name to delete it")
+            # Overwrite the freed pages, so the values do not stay in the file.
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("DELETE FROM fetch_links WHERE entry_id = ?", (entry_id,))
+            conn.execute("DELETE FROM mcp_deposits WHERE entry_ref = ?", (entry_id,))
+            for token_row in conn.execute(
+                "SELECT id, entry_limit FROM agent_tokens WHERE entry_limit IS NOT NULL"
+            ).fetchall():
+                limit = json.loads(token_row["entry_limit"])
+                if entry_id in limit:
+                    conn.execute(
+                        "UPDATE agent_tokens SET entry_limit = ? WHERE id = ?",
+                        (json.dumps([e for e in limit if e != entry_id]), token_row["id"]),
+                    )
+            # Fields, secret versions, host keys and retirement requests go with it.
+            cur = conn.execute(
+                "DELETE FROM entries WHERE id = ? AND revision = ? AND state = 'retired'",
+                (entry_id, expected_revision),
+            )
+            if cur.rowcount != 1:
+                raise read_revision_conflict(conn, entry_id, expected_revision)
+        return entry
+
     def restore_version(
         self, entry_id: str, *, field_label: str, version: int, expected_revision: int
     ) -> Entry:

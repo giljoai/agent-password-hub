@@ -213,7 +213,8 @@ def test_importer_binary_credential_file_read(tmp_path: Path) -> None:
 
 
 def test_key_file_symlink_rejected_and_disable_removes_file(vault: Vault, tmp_path: Path) -> None:
-    key_path = vault.export_key_file(tmp_path / "db.key")
+    key_path = vault.set_key_file_enabled(True, tmp_path / "db.key")
+    assert key_path is not None
     link = tmp_path / "link.key"
     link.symlink_to(key_path)
     with pytest.raises(AuthError):
@@ -276,7 +277,8 @@ def _compose_config(env_file: Path) -> dict[str, Any]:
     version = subprocess.run(["docker", "compose", "version"], capture_output=True, check=False)
     if version.returncode != 0:
         pytest.skip("docker compose is not available")
-    skip = ("GPH_BIND_IP", "GPH_TLS_HOSTNAME", "COMPOSE_PROJECT_NAME", "GPH_IMAGE")
+    skip = ("GPH_BIND_IP", "GPH_TLS_HOSTNAME", "COMPOSE_PROJECT_NAME", "GPH_IMAGE",
+            "GPH_BACKUP_HOST_DIR")
     env = {key: value for key, value in os.environ.items() if key not in skip}
     result = subprocess.run(
         ["docker", "compose", "--env-file", str(env_file), "-f", str(ROOT / "docker-compose.yml"),
@@ -299,7 +301,7 @@ def test_compose_config_resolves_loopback_optin_and_persisted_project(tmp_path: 
          "published": "8443", "protocol": "tcp"}]
     volumes = default["services"]["hub"]["volumes"]
     assert [(v["source"], v["target"]) for v in volumes] == [
-        ("gph-data", "/data"), ("gph-keyfile", "/keyfile")]
+        ("gph-data", "/data"), ("gph-keyfile", "/keyfile"), ("gph-backup", "/backup")]
     settings = tmp_path / "hub.env"
     settings.write_text("COMPOSE_PROJECT_NAME=synthetic-project\nGPH_BIND_IP=192.168.1.50\n"
                         "GPH_TLS_HOSTNAME=localhost\nGPH_IMAGE=example:verified\n",
@@ -350,7 +352,7 @@ def test_install_docs_fix_review_gates_and_commands() -> None:
     assert help_prompt.lstrip().startswith(prompt)
     for guide in (prompt, install, help_prompt):
         flow = " ".join(guide.replace("**", "").split()).lower()
-        assert flow.index("connect an agent") < flow.index("copy setup prompt")
+        assert flow.index("connect a tool") < flow.index("copy setup prompt")
         assert flow.index("copy setup prompt") < flow.index("create agent token")
     assert "No second prompt" not in install and "prompt in Help yourself" not in help_prompt
     for term in ("bare machine", "normal harness after restart", "persistent client setup"):
@@ -367,9 +369,9 @@ def test_install_docs_fix_review_gates_and_commands() -> None:
     for guide in (readme, install, help_text.split("# Backup and recovery")[0],
                   quick.split("## 8. Offline upgrade")[0], visual):
         assert not re.search(r"rehears|compose\.(test|offline)\.yml|GPH_TEST_IMAGE", guide, re.I)
-    base = "/home/owner/giljoai-agent-password-hub"
+    base = "/home/owner/giljo-agent-password-hub"
     expanded = (f"docker --context default compose --env-file {base}/.env "
-                f"-p giljoai-agent-password-hub -f {base}/docker-compose.yml")
+                f"-p giljo-agent-password-hub -f {base}/docker-compose.yml")
     assert expanded in install
     assert "do not inspect Docker, containers, volumes or host files" in install_flat
     lifecycle = "start (`up -d --no-build --pull never`), stop (`stop`), restart (`restart`)"
@@ -381,8 +383,8 @@ def test_install_docs_fix_review_gates_and_commands() -> None:
     for os_name in ("Linux Debian/Ubuntu", "Linux Fedora/RHEL", "Linux Chromium/NSS",
                     "macOS", "Windows (PowerShell)"):
         assert removal.split(f"### {os_name}", 1)[1].count("```") >= 4, os_name
-    assert "openssl x509 -in /usr/local/share/ca-certificates/giljoai-password-hub.crt" in help_text
-    assert "openssl x509 -in /etc/pki/ca-trust/source/anchors/giljoai-password-hub.crt" in help_text
+    assert "openssl x509 -in /usr/local/share/ca-certificates/giljo-aph.crt" in help_text
+    assert "openssl x509 -in /etc/pki/ca-trust/source/anchors/giljo-aph.crt" in help_text
 
 
 def test_developer_rehearsal_keeps_isolated_project_and_refreshes_port() -> None:
@@ -400,8 +402,14 @@ def test_developer_rehearsal_keeps_isolated_project_and_refreshes_port() -> None
 
 
 def _headings(text: str) -> set[str]:
-    return {re.sub(r"[^a-z0-9]+", "-", m.group(1).lower()).strip("-")
-            for line in text.splitlines() if (m := re.match(r"^#{1,6}\s+(.*)$", line))}
+    found = set()
+    for line in text.splitlines():
+        if m := re.match(r"^#{1,6}\s+(.*)$", line):
+            # "# Plain title {#old-id}" keeps an older link name.
+            fixed = re.search(r"\{#([a-z0-9-]+)\}\s*$", m.group(1))
+            found.add(fixed.group(1) if fixed else
+                      re.sub(r"[^a-z0-9]+", "-", m.group(1).lower()).strip("-"))
+    return found
 
 
 def test_install_docs_relative_links_and_anchors_resolve() -> None:

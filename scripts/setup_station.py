@@ -1,4 +1,4 @@
-"""Password Hub installation checks. Standard library only; no Docker SDK or pip."""
+"""Giljo Agent Password HUB installation checks. Standard library only; no Docker SDK or pip."""
 
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ import time
 import warnings
 from pathlib import Path
 from urllib.parse import quote, urlsplit
+
+# Browsers set up before the product was renamed keep their CA under this name.
+LEGACY_CA_NICKNAME = "GiljoAI Password Hub Local CA"
 
 
 class SetupError(Exception):
@@ -160,9 +163,12 @@ def trust_nss(database: Path, origin: str, ca: Path, fingerprint: str) -> None:
             or database.resolve() != database or db.stat().st_uid != os.getuid()):
         raise SetupError("Expected an existing browser NSS database owned by this account")
     pem = verify(origin, ca, fingerprint)
-    nickname = "GiljoAI Password Hub Local CA"
+    nickname = "Giljo Agent Password HUB Local CA"
     command = ("certutil", "-d", "sql:" + str(database))
-    if nickname not in run(*command, "-L"):
+    installed = run(*command, "-L")
+    if nickname not in installed and LEGACY_CA_NICKNAME in installed:
+        nickname = LEGACY_CA_NICKNAME
+    if nickname not in installed:
         run(*command, "-A", "-t", "C,,", "-n", nickname, "-a", stdin=pem + "\n")
     saved = run(*command, "-L", "-n", nickname, "-a")
     if ssl.PEM_cert_to_DER_cert(saved) != ssl.PEM_cert_to_DER_cert(pem):

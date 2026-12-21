@@ -1,16 +1,110 @@
 # Changelog
 
-All notable changes to GiljoAI Agent Password Hub are documented here.
+All notable changes to Giljo Agent Password HUB are documented here.
 Versions follow the `pyproject.toml` version; the project is a self-hosted,
 single-owner credential service for private LANs and publishes nothing
 automatically.
 
 ## 1.0.0rc1 — unreleased community release candidate
 
+- Rename the product to Giljo Agent Password HUB, short name APH. New setups use
+  the MCP server name `giljo_aph`, the token variable `GILJO_APH_TOKEN` and the
+  CA file `giljo-aph-ca.crt`. Existing hubs must keep their Compose project name
+  so they keep their volumes. Existing certificates, tokens and client
+  configurations keep working under their old names.
+- Show the saved API write, SSH sudo and attach options on the entry page, and
+  let the owner clear an attach option.
 - Require a clean strict type check; remove the 19-error baseline allowance.
 - Prevent partial credential output when API or SSH responses cross the size cap.
 - Recover a complete database/keyring pair after an interrupted restore or rollback.
-- Clarify the network-trust trade-off of optional key-file sign-in.
+- **Changed behavior if the key file is already on:** the hub now opens the vault
+  by itself at each start, so agents can work after a restart. Turn the key file
+  off in Settings if you want to keep a locked start. The setting stays off by
+  default. Only the file at `GPH_KEY_FILE_PATH` is used at start.
+- Remove key-file sign-in. The button on the sign-in page and the API route
+  `POST /api/v1/auth/unlock-keyfile` are gone. Owner access always needs the owner
+  password. The owner API version is now 2.0.0.
+- Sign out every browser when a locked vault opens. Each restart needs a new
+  sign-in on the website. Agent tokens keep working.
+- Keep the container running, with a locked vault, when the key file is unsafe.
+  Before, the container stopped.
+- Show the result of the last start in Settings. Refuse a key-file path that cannot
+  be written or that holds another file, and say when an old key file cannot be
+  deleted.
+- Always show the new recovery key once the new keys are saved. Before, a full disk or
+  a busy database at that moment could hide it while the old key was already gone.
+- Keep the hub running, with a locked vault, when an interrupted restore cannot be
+  repaired. Before, the process stopped at every start. The hub refuses every change
+  at that path, keeps all files, and says why at sign-in and in the log.
+- Record a key-file path before the file is written. If the hub stops during the
+  change, Settings shows where a key file can still be.
+- Refuse a link, folder, pipe, socket or device as the key-file path. Before, the hub
+  replaced links, pipes and sockets without a message.
+- Refuse the old password when a recovery or password change replaces it during the
+  password check.
+- Say "try again" when another process uses the database (`DB_BUSY`, 503), and give
+  the normal locked answer to a request that meets **Lock**.
+- Tell agents and the owner not to repeat an API call or SSH command that was sent but
+  could not be recorded (`ACTION_NOT_RECORDED`). Before, the answer was a plain error.
+- Keep a one-time link usable if the hub cannot record its use. Before, the link was
+  used up and the value was lost.
+- Refuse first-run setup when the key data of an earlier vault is still there without
+  its database. Before, setup overwrote these keys. A failed setup now removes its own
+  new files.
+- Save every change in one transaction with its activity record, so "try again" means
+  that nothing was saved. An import is now saved completely or not at all. A password
+  change succeeds even if only its record fails.
+- Record an API call or SSH command that the agent cancelled.
+- Let **Lock** work while another process is writing to the database.
+- Keep setup, recovery and password change apart from a restore that runs at the same
+  moment.
+- Show warnings about missing activity records in the container log. Before, a library
+  setting hid them.
+- Before you upgrade, make and verify a backup. With a key file in place, a schema
+  migration can run at start, before the owner signs in.
+- Add an automatic encrypted backup each night. It is off until the deployment sets
+  `GPH_BACKUP_HOST_DIR` to a folder. Without it, Docker makes one empty volume,
+  `gph-backup`, that the hub does not use. The hub checks each file, keeps the newest
+  backup of each of the last 14 backup days, and shows a warning on every page when the
+  last good backup is older than 48 hours. **Back up now** in Settings and
+  `POST /api/v1/backup/now` save one at once.
+- Let an agent token end by itself after 30 or 90 days. The default is Never, and tokens
+  from before the upgrade never end. The Agent tokens page shows the end, marks the last
+  7 days and lists ended tokens under **Expired**. The owner can extend a token without a
+  new value; a revoked token cannot come back. The owner API has `expires_in_days`,
+  `expires_at`, `state` and `PATCH /api/v1/tokens/{id}/expiry`.
+- Answer **Lock** and show the sign-in page at once while many agent calls wait for a busy
+  database. Before, each waiting call stopped the whole hub for up to 5 seconds. Lock now
+  ends these waits, and the calls answer `HUB_LOCKED`.
+- Keep **Lock**, sign-in and recovery working while the folder of the key file or of an
+  import does not answer, and while many requests hang. A second key-file change stops
+  after 5 seconds with a message. Turning the key file off never waits for another change.
+- Refuse every request that waited while its session ended, also after a new sign-in. Check
+  an agent token again in the moment in which its secret is read.
+- Accept at most 2 MiB from anybody who is not signed in, so that strangers cannot fill the
+  memory. Stop reading at the limit also when the client does not send the size.
+- Give the owner a working sign-in after every end of a restore, and refuse a sign-in while
+  the files are replaced.
+- Keep all pages readable and **Lock** working for a signed-in owner when the disk with the
+  vault data is full. Each page shows a warning. Sign-in, changes, agents, setup and restore
+  say that the disk is the reason (`DISK_FULL`, 507, or `DISK_ERROR`, 500). Before, the
+  answer was a plain error, and a restore called a good backup corrupt.
+- Stop within the 10 seconds that Docker gives, also while agents are connected, and record
+  an API call or SSH command that still runs at that moment. Before, the record was lost.
+- Delete the files that a stopped restore left beside the vault, at the next start.
+- Never write the text of an unexpected error in an agent tool, `call_api`, `ssh_run`, the
+  MCP library or the web server to the log, only its type and place.
+- Record an SSH command that ended with an unexpected error, and log the reason.
+- Answer 503, 507 or 423 and not 400 or 404 on every website page that meets a busy, full or
+  locked vault.
+- Give a new automatic backup a name that sorts after the earlier ones, also for many backups
+  in one second. Before, a file with the old password could look like the newest.
+- Leave out the `WWW-Authenticate` header when a sent agent token is refused. Codex then shows
+  the reason. Before, it told the user to log in.
+- Open Settings also when the folder of the key file does not answer.
+- Reading the settings no longer saves the default values. The first change saves them.
+- Restore backups of schema versions 2 to 5 that contain saved settings. Before, the hub
+  refused them with "Backup failed integrity verification".
 - Refresh contribution guidance for the free MIT-licensed community project.
 - Update AsyncSSH to 2.24.0.
 - Make installation guidance independent of any particular repository host.

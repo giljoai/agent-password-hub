@@ -56,6 +56,12 @@ def test_unlock_wrong_key_file_and_permissions(vault_path: Path, tmp_path: Path)
     reopened.unlock("pw")
     key_path = tmp_path / "db.key"
     reopened.export_key_file(key_path)
+    reopened.lock()
+    with pytest.raises(AuthError) as off:
+        Vault(vault_path).unlock_with_key_file(key_path)
+    assert off.value.code == "KEY_FILE_OFF"
+    reopened.unlock("pw")
+    reopened.set_key_file_enabled(True, key_path)
     assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
     reopened.lock()
 
@@ -112,6 +118,8 @@ def test_recovery_rotates_recovery_and_bumps_epoch(vault_path: Path) -> None:
     new_recovery = v.recover(recovery, "newpw")
     assert new_recovery != recovery
     assert v.session_epoch > epoch_before
+    assert v.locked, "a recovery always leaves the vault locked"
+    v.unlock("newpw")
     assert [e.name for e in v.list_entries()] == ["Keep"]
     v.lock()
 

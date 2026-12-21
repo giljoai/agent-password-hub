@@ -21,8 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .db import Database, utcnow
-from .errors import HubError, NotFoundError, TokenError, ValidationError
-from .models import AgentToken
+from .errors import HubError, NotFoundError, ValidationError
 
 SCOPE_CREATE_ENTRY = "create_entry"
 SCOPE_UPDATE_ENTRY_METADATA = "update_entry_metadata"
@@ -67,7 +66,7 @@ def _default_grant_map() -> dict[str, bool]:
 
 
 class GrantService:
-    """Owner-only management of per-token grants and token-side grant checks."""
+    """Owner-only management of per-token grants."""
 
     def __init__(self, db: Database):
         self.db = db
@@ -105,23 +104,6 @@ class GrantService:
         if row is None:
             raise NotFoundError("Token not found")
         return row
-
-    def token_has_scope(self, token: AgentToken, scope: str) -> bool:
-        if scope not in SCOPE_SET:
-            return False
-        if token.revoked_at:
-            return False
-        row = self.db.query_one(
-            "SELECT revoked_at FROM token_grants WHERE token_id = ? AND scope = ?",
-            (token.id, scope),
-        )
-        return row is not None and row["revoked_at"] is None
-
-    def require_scope(self, token: AgentToken, scope: str) -> None:
-        if token.revoked_at:
-            raise TokenError("Token has been revoked")
-        if not self.token_has_scope(token, scope):
-            raise GrantDeniedError(f"Token does not have the {scope} grant")
 
     # ---- writes ----------------------------------------------------------
     def set_grants(

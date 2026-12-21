@@ -1,4 +1,4 @@
-# GiljoAI Agent Password Hub — MCP endpoint and one-time fetch links
+# Giljo Agent Password HUB — MCP endpoint and one-time fetch links
 
 ## Pinned SDK and protocol versions
 
@@ -19,7 +19,23 @@ Authorization: Bearer <token>
 
 The token is verified on every request against the core token store
 (`Vault.verify_token`); it is checked again in every tool call. Revoked or unknown
-tokens get HTTP 401 with a structured error (`TOKEN_INVALID`). Per-token
+tokens get HTTP 401 with a structured error (`TOKEN_INVALID`). A token whose end
+date has passed gets the same status and code, and only the holder of that token
+reads that it has ended. The agent must then stop and tell the owner, not retry in
+a loop: the owner can choose a new end date on the tool's page under Connected tools, and its value
+stays the same. This answer has no `WWW-Authenticate` header, although RFC 9110 asks for
+one: with any value of it, Codex hides the text and tells the user to log in, and there is
+no login. A request without a token gets the header.
+
+Not every client shows the text of a 401 answer:
+
+| Client | At the start | When the token ends during a session |
+|---|---|---|
+| Claude Code 2.1.319 | `claude mcp list` shows the text. The session shows only "failed" | Only that the hub rejected the Authorization header |
+| Codex 0.179.0 | Shows the text | Shows the text |
+| Python MCP client 2.3.0 | "Server returned an error response" | The same |
+
+An API call or SSH command that already started may finish. Per-token
 `entry_limit` (token `entry_scope`), per-entry `allowed_token_ids` and retired
 state are enforced by the core agent-scoped operations, including the
 entry-targeted maintenance tools (which additionally require their independent
@@ -34,7 +50,7 @@ to search the hub before asking the owner for any password, key or token, to
 prefer `call_api` and `ssh_run` so the secret never leaves the hub, and to use
 `use_secret` only when a tool on the machine needs the value:
 
-> This is the owner's credential hub. Before asking the owner for any password, key or token, search here. Prefer `call_api` and `ssh_run` so the secret never leaves the hub. Use `use_secret` only when a tool on this machine needs the value. Run the returned command as given. Never print, echo, log or save a fetched value, never write it to a file unless the returned command does so, and never repeat it in a message.
+> This is Giljo Agent Password HUB (APH), the owner's credential hub. Before asking the owner for any password, key or token, search here. Prefer `call_api` and `ssh_run` so the secret never leaves the hub. Use `use_secret` only when a tool on this machine needs the value. Run the returned command as given. Never print, echo, log or save a fetched value, never write it to a file unless the returned command does so, and never repeat it in a message.
 
 ## Tools
 
@@ -47,7 +63,21 @@ Nine tools are exposed: `create_entry`, `update_entry_metadata`, `rotate_secret`
 `ssh_run`. No tool returns a secret value, and there is no `get_secret`, export or
 reveal tool. Every tool call re-verifies the bearer token, applies token entry
 limits, entry `allowed_token_ids`, active and hub-mode checks, and returns
-`HUB_LOCKED` as a tool error while the vault is locked.
+`HUB_LOCKED` as a tool error while the vault is locked, and `DB_BUSY` while another
+process uses the database (wait a moment and try again). `DISK_FULL` and `DISK_ERROR` mean
+that the hub cannot write to its disk: tell the owner. An unexpected error gives only
+`Error executing tool <name>`; the hub log has its type and place, never its text.
+
+`call_api` and `ssh_run` return `ACTION_NOT_RECORDED` if the action was sent, but the
+hub then could not complete its record, for example because the vault was locked
+meanwhile. The text says whether the action ran or may have run. It never contains
+remote output. Do not repeat the action before you check its result. An error before
+anything was sent stays `DB_BUSY`, `DISK_FULL` or `HUB_LOCKED`.
+
+If the agent cancels such a call or closes the connection, the remote action may still
+run. The Activity page shows the call in every case. If the hub itself stopped waiting,
+the outcome is `error`. Otherwise the call runs on, and the hub records its real outcome
+when the other server answers.
 
 ### `search(query)`
 
@@ -186,7 +216,7 @@ Input schema:
 
 - Valid: HTTP 200, bare value as `text/plain`, `Cache-Control: no-store`, nothing
   else.
-- Reused, expired, wrong source address, unknown, revoked/out-of-scope token,
+- Reused, expired, wrong source address, unknown, revoked/ended/out-of-scope token,
   or entry no longer fetchable: HTTP 410 with no detail body. The refusal is
   recorded as a `link_refused` warning in the activity log without any value.
 - Rate limited per link and per source IP (`fetch_per_link_per_minute`,

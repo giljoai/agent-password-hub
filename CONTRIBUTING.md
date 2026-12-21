@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve GiljoAI Agent Password Hub. This is a free,
+Thanks for helping improve Giljo Agent Password HUB. This is a free,
 open-source utility (MIT) for private LANs, and these conventions keep it:
 self-hosted, single-owner, honest about limits, and free of real secrets
 anywhere in the repository.

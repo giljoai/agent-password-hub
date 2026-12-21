@@ -1,8 +1,12 @@
 {% extends "base.html" %}
+{% from "parts.html" import who_pill %}
 {% block content %}
 <div class="page-head">
   <h1>Entries</h1>
-  <a class="btn btn-primary" href="/entries/new" data-drawer="quick-entry"><span class="mdi mdi-plus" aria-hidden="true"></span>Add entry</a>
+  <div class="button-row">
+    <a class="btn-quiet" href="/import">Import from files</a>
+    <a class="btn btn-primary" href="/entries/new"><span class="mdi mdi-plus" aria-hidden="true"></span>Add entry</a>
+  </div>
 </div>
 {% if warnings %}
 <section class="alert alert-warning" aria-label="Link warnings">
@@ -10,66 +14,56 @@
   Recent refused one-time fetch links:
   <ul class="warning-list">
   {% for warning in warnings %}
-    <li>{{ warning.occurred_at|localtime }} · {{ warning.outcome }} · source {{ warning.source_address or 'unknown' }}</li>
+    <li>{{ warning.occurred_at|friendly }} · {{ warning.outcome }} · source {{ warning.source_address or 'unknown' }}</li>
   {% endfor %}
   </ul>
 </section>
 {% endif %}
-{% set filtered = query or filter_type or filter_environment or include_retired %}
-<form method="get" action="/entries" class="search-bar entry-filters card" role="search">
-  <div class="field">
-  <label for="entry-search">Search entries</label>
-  <input id="entry-search" name="q" type="search" value="{{ query }}" data-table-filter="#entries-table" placeholder="Name, alias, type or environment">
-  </div>
-  <div class="field">
-  <label for="filter-type">Type</label>
-  <select id="filter-type" name="type">
+{% set filtered = query or filter_type or filter_environment or filter_who or include_retired %}
+<form method="get" action="/entries" class="list-tools" role="search" id="entry-filters">
+  <input id="entry-search" name="q" type="search" value="{{ query }}" data-table-filter="#entries-table" aria-label="Search entries" placeholder="Search by name or type">
+  <select id="filter-type" name="type" aria-label="Type" data-autosubmit>
     <option value="">All types</option>
     {% for t in entry_types %}
     <option value="{{ t.name }}" {% if filter_type == t.name %}selected{% endif %}>{{ t.display_name }}</option>
     {% endfor %}
   </select>
-  </div>
-  <div class="field">
-  <label for="filter-environment">Environment</label>
-  <select id="filter-environment" name="environment">
-    <option value="">Any</option>
+  <select id="filter-who" name="who" aria-label="Who can use it" data-autosubmit>
+    <option value="">Any access</option>
+    <option value="none" {% if filter_who == 'none' %}selected{% endif %}>No tools</option>
+    <option value="chosen" {% if filter_who == 'chosen' %}selected{% endif %}>Chosen tools</option>
+    <option value="all" {% if filter_who == 'all' %}selected{% endif %}>All tools</option>
+  </select>
+  {% if environments or filter_environment %}
+  <select id="filter-environment" name="environment" aria-label="Where it is used" data-autosubmit>
+    <option value="">Used anywhere</option>
     {% for env in environments %}
     <option value="{{ env }}" {% if filter_environment == env %}selected{% endif %}>{{ env }}</option>
     {% endfor %}
   </select>
-  </div>
-  <label class="checkbox">
-    <input type="checkbox" name="include_retired" value="1" {% if include_retired %}checked{% endif %}>
-    Include retired
-  </label>
-  <div class="button-row">
-    <button type="submit" class="btn btn-secondary"><span class="mdi mdi-filter-outline" aria-hidden="true"></span>Filter</button>
-    <a class="btn btn-secondary" href="/entries">Reset</a>
-  </div>
+  {% endif %}
+  {% if include_retired %}<input type="hidden" name="include_retired" value="1">{% endif %}
+  {% if per_page != 25 %}<input type="hidden" name="per" value="{{ per_page }}">{% endif %}
+  <button type="submit" class="btn btn-secondary">Search</button>
+  {% if filtered %}<a class="btn-quiet" href="/entries">Clear</a>{% endif %}
 </form>
-<p id="entry-count" role="status">{{ entries|length }} {{ 'entry' if entries|length == 1 else 'entries' }}</p>
 <div class="table-wrap entry-results">
-<table id="entries-table" class="data-table" aria-label="Entries" {% if not entries %}hidden{% endif %}>
+<table id="entries-table" class="data-table list-table" aria-label="Entries" {% if not entries %}hidden{% endif %}>
   <thead>
     <tr>
       <th scope="col">Name</th>
       <th scope="col">Type</th>
-      <th scope="col">Environment</th>
-      <th scope="col">Modes</th>
-      <th scope="col">Updated</th>
-      <th scope="col">Last used by</th>
+      <th scope="col">Who can use it</th>
+      <th scope="col">Changed</th>
     </tr>
   </thead>
   <tbody>
   {% for entry in entries %}
     <tr data-search="{{ entry.search }}" {% if entry['state'] == 'retired' %}class="row-retired"{% endif %}>
-      <td><a href="/entries/{{ entry.id }}"><span class="mdi {{ 'mdi-archive-outline' if entry.state == 'retired' else 'mdi-key-outline' }}" aria-hidden="true"></span>{{ entry.name }}</a>{% if entry.state == 'retired' %} <span class="badge">retired</span>{% endif %}</td>
+      <td><a href="/entries/{{ entry.id }}">{{ entry.name }}</a>{% if entry.state == 'retired' %} <span class="pill pill-quiet">Retired</span>{% endif %}</td>
       <td data-label="Type">{{ entry.type_display }}</td>
-      <td data-label="Environment">{{ entry.environment or '—' }}</td>
-      <td data-label="Modes"><span class="badge">{{ entry.modes }}</span></td>
-      <td data-label="Updated">{{ entry.updated_at|localtime }}</td>
-      <td data-label="Last used by">{{ entry.last_used_by_token or '—' }}</td>
+      <td data-label="Who can use it">{{ who_pill(entry.who) }}</td>
+      <td data-label="Changed">{{ entry.updated_at|friendly }}</td>
     </tr>
   {% endfor %}
   </tbody>
@@ -78,21 +72,37 @@
 <section class="entry-empty" id="entry-no-match" {% if entries %}hidden{% endif %}>
   <span class="mdi mdi-magnify" aria-hidden="true"></span>
   <h2>No matching entries</h2>
-  <p>Try a shorter search or change the filters.</p>
+  <p>{% if pages > 1 %}This looked at one page only. Press Search to look at all entries.{% else %}Try a shorter search or change the filters.{% endif %}</p>
   <a href="/entries" class="btn btn-secondary">Clear all filters</a>
 </section>
 {% else %}
 <section class="entry-empty">
   <span class="mdi mdi-key-plus" aria-hidden="true"></span>
   <h2>No entries yet.</h2>
-  <p>Choose a type to see which fields to fill in, or include retired entries above.</p>
+  <p>Add your first secret, or import a folder of files.</p>
   <div class="button-row">
-      <a href="/entries/new" class="btn btn-secondary" data-drawer="quick-entry">Add the first entry</a>
+    <a href="/entries/new" class="btn btn-primary">Add the first entry</a>
     <a href="/import" class="btn btn-secondary"><span class="mdi mdi-file-import-outline" aria-hidden="true"></span>Import from files</a>
-    <a href="/tokens" class="btn btn-secondary"><span class="mdi mdi-key-chain" aria-hidden="true"></span>Agent tokens</a>
+    <a href="/tokens" class="btn btn-secondary"><span class="mdi mdi-connection" aria-hidden="true"></span>Connected tools</a>
   </div>
 </section>
 {% endif %}
 </div>
-{% include "quick_entry.html" %}
+{% if total %}
+<nav class="pager" aria-label="Pages of entries">
+  <form method="get" action="/entries" class="pager-size">
+    {% for key, value in [('q', query), ('type', filter_type), ('who', filter_who), ('environment', filter_environment), ('include_retired', '1' if include_retired else '')] %}{% if value %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endif %}{% endfor %}
+    <label for="per-page">Show</label>
+    <select id="per-page" name="per" data-autosubmit>
+      {% for size in page_sizes %}<option value="{{ size }}" {% if size == per_page %}selected{% endif %}>{{ size }}</option>{% endfor %}
+    </select>
+    <noscript><button type="submit" class="btn btn-secondary btn-sm">Set</button></noscript>
+  </form>
+  <p id="entry-count" role="status">{{ first }} to {{ last }} of {{ total }} {{ 'entry' if total == 1 else 'entries' }}</p>
+  {% if previous_url %}<a class="btn btn-secondary btn-sm" href="{{ previous_url }}" rel="prev">Previous</a>{% else %}<span class="btn btn-secondary btn-sm is-off" aria-disabled="true">Previous</span>{% endif %}
+  {% if next_url %}<a class="btn btn-secondary btn-sm" href="{{ next_url }}" rel="next">Next</a>{% else %}<span class="btn btn-secondary btn-sm is-off" aria-disabled="true">Next</span>{% endif %}
+</nav>
+{% else %}
+<p id="entry-count" role="status" class="visually-hidden">0 entries</p>
+{% endif %}
 {% endblock %}

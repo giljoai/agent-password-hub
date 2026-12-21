@@ -1,4 +1,4 @@
-# compose.test.yml — isolated test install of GiljoAI Agent Password Hub.
+# compose.test.yml — isolated test install of Giljo Agent Password HUB.
 #
 # Use a fresh -p name and the same context throughout (docs/rehearsal.md).
 # Docker allocates a free loopback port. Read it with compose port hub 8443.

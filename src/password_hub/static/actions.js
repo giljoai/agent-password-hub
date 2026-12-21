@@ -2,8 +2,8 @@
 (() => {
   "use strict";
   const byId = id => document.getElementById(id);
-  const quick = byId("quick-entry");
-  if (!quick) return;
+  const search = byId("token-search");
+  if (!search) return;
 
   function openDrawer(id) {
     const next = byId(id);
@@ -18,78 +18,10 @@
     next.querySelector("h2").focus({preventScroll: true});
   }
 
-  document.querySelectorAll("[data-drawer]").forEach(link => {
-    link.addEventListener("click", event => {
-      event.preventDefault();
-      openDrawer(link.dataset.drawer);
-    });
-  });
   document.querySelectorAll("[data-close]").forEach(button => {
     button.addEventListener("click", () => button.closest("dialog").close());
   });
 
-  // The compact form posts exactly the fields understood by the advanced editor.
-  // A hidden fieldset must be disabled too, or its values would still be submitted.
-  const manual = byId("quick-manual");
-  const type = manual.elements.entry_type;
-  const who = byId("quick-who");
-  const agents = byId("quick-agents");
-  function syncAudience() {
-    const mode = type.selectedOptions[0].dataset.mode;
-    who.disabled = mode === "owner_only";
-    if (who.disabled) who.value = "owner";
-    const owner = who.value === "owner";
-    const selected = who.value === "selected";
-    manual.elements.modes.value = owner ? "owner_only" : mode;
-    manual.elements.token_scope.value = who.value === "all" ? "all_active" : "selected_only";
-    agents.disabled = agents.hidden = !selected;
-    who.setCustomValidity(selected && !agents.querySelector("input:enabled:checked")
-      ? "Select an eligible agent or choose Only me." : "");
-    byId("quick-explanation").textContent = owner
-      ? "Agents can’t use or edit this entry."
-      : "Allowed agents can read descriptions and plain fields. " + (mode === "hub"
-        ? "The hub performs operations using the secret."
-        : "They can request a one-time link to fetch the secret.");
-  }
-  function syncType() {
-    manual.querySelectorAll("[data-fields]").forEach(group => {
-      group.disabled = group.hidden = group.dataset.fields !== type.value;
-      if (group.disabled) {
-        group.querySelectorAll("input:not([type=hidden]), textarea").forEach(el => el.value = "");
-      }
-    });
-    who.value = "owner";
-    agents.querySelectorAll("input").forEach(el => el.checked = false);
-    syncAudience();
-  }
-  function entryTab(tab) {
-    manual.hidden = tab !== "manual";
-    byId("quick-agent").hidden = tab !== "agent";
-    quick.querySelectorAll("[data-entry-tab]").forEach(button => {
-      button.setAttribute("aria-pressed", String(button.dataset.entryTab === tab));
-    });
-  }
-  quick.querySelectorAll("[data-entry-tab]").forEach(button => {
-    button.addEventListener("click", () => entryTab(button.dataset.entryTab));
-  });
-  type.addEventListener("change", syncType);
-  who.addEventListener("change", syncAudience);
-  agents.addEventListener("change", syncAudience);
-  function clearEntry() {
-    manual.reset();
-    type.value = "other";
-    const error = manual.querySelector("[role=alert]");
-    if (error) error.hidden = true;
-    syncType();
-    entryTab("manual");
-  }
-  quick.addEventListener("close", clearEntry);
-  window.addEventListener("pagehide", clearEntry);
-  syncType();
-  if (manual.querySelector("[role=alert]")) openDrawer("quick-entry");
-
-  const search = byId("token-search");
-  if (!search) return;
   const rows = [...document.querySelectorAll(".token-list [data-token-id]")];
   const filters = document.querySelectorAll("[data-status]");
   const more = byId("all-tokens");
@@ -108,7 +40,7 @@
     document.querySelector(".token-list").hidden = !matches;
     document.querySelector(".token-empty").hidden = !firstVisit;
     byId("token-no-results").hidden = firstVisit || matches > 0;
-    byId("token-no-results").textContent = query ? "No matching tokens." : "No revoked tokens.";
+    byId("token-no-results").textContent = query ? "No matching tokens." : `No ${status} tokens.`;
     more.hidden = matches <= 3;
     more.textContent = expanded ? "Show fewer" : `Show all ${matches} tokens`;
     more.setAttribute("aria-expanded", String(expanded));
@@ -129,7 +61,7 @@
     filterTokens();
   });
   filterTokens();
-  for (const time of document.querySelectorAll(".token-list time")) {
+  for (const time of document.querySelectorAll(".token-list td:nth-child(4) time")) {
     const minutes = Math.floor((Date.now() - Date.parse(time.dateTime)) / 60000);
     if (minutes >= 0 && minutes < 1440) {
       time.textContent = minutes < 1 ? "Just now" : minutes < 60
@@ -141,7 +73,7 @@
   const client = byId("client-select");
   const tokenName = byId("token-name");
   const form = tokenName.form;
-  const usedNames = new Set(rows.filter(row => row.dataset.state === "active")
+  const usedNames = new Set(rows.filter(row => row.dataset.state !== "revoked")
     .map(row => row.querySelector("[data-token-name]").textContent.trim().toLowerCase()));
   function checkName() {
     tokenName.setCustomValidity(usedNames.has(tokenName.value.trim().toLowerCase())
@@ -164,7 +96,7 @@
       destination = link.dataset.choose;
       byId("start-prompt").hidden = destination !== "create";
       byId("choose-client").querySelector("small").textContent =
-        destination === "create" ? "Create a token" : "Connect an agent";
+        "Connect a tool";
       openDrawer("choose-client");
     });
     if (link.matches("button")) link.disabled = false;
@@ -172,6 +104,8 @@
   function promptTab(tab) {
     byId("setup-panel").hidden = tab !== "setup";
     byId("behavior-panel").hidden = tab !== "behavior";
+    byId("setup-steps").hidden = tab !== "setup";
+    byId("behavior-steps").hidden = tab !== "behavior";
     document.querySelectorAll("[data-prompt]").forEach(button => {
       button.setAttribute("aria-pressed", String(button.dataset.prompt === tab));
     });
@@ -203,6 +137,7 @@
     checkName();
     form.querySelectorAll("input[type=checkbox]").forEach(box => box.checked = false);
     form.elements.entry_scope.value = "selected_only";
+    form.elements.expires_in_days.value = "30";
     byId("disc-token-scope").open = true;
     byId("disc-token-grants").open = false;
     const oldError = form.querySelector("[role=alert]");
@@ -240,14 +175,28 @@
     reveal(false);
     show.addEventListener("click", () => reveal(value.classList.contains("masked")));
     saved.addEventListener("change", () => finish.disabled = !saved.checked);
-    privatePanel.addEventListener("cancel", event => event.preventDefault());
+    // The X (or Esc) leaves the wizard. Without the "saved" tick it asks first,
+    // because the token is never shown again.
+    const ask = byId("leave-ask");
+    function leave() {
+      privatePanel.remove();
+      location.replace("/tokens?usage=" + encodeURIComponent(prompts.value));
+    }
+    function tryLeave() {
+      if (saved.checked) { leave(); return; }
+      ask.hidden = false;
+      byId("leave-stay").focus();
+    }
+    byId("leave-token").addEventListener("click", tryLeave);
+    byId("leave-anyway").addEventListener("click", leave);
+    byId("leave-stay").addEventListener("click", () => { ask.hidden = true; saved.focus(); });
+    privatePanel.addEventListener("cancel", event => { event.preventDefault(); tryLeave(); });
     // Discard the one-time value before leaving, including a back/forward cache restore.
     window.addEventListener("pagehide", () => privatePanel.remove());
     finish.addEventListener("click", () => {
       if (!saved.checked) return;
-      privatePanel.remove();
       // A fragment alone would leave the POST in history and skip the GET.
-      location.replace("/tokens?usage=" + encodeURIComponent(prompts.value));
+      leave();
     });
     openDrawer("private-token");
   } else if (byId("create").querySelector("[role=alert]")) {

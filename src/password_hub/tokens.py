@@ -7,21 +7,22 @@ import os
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import crypto
-from .db import Database, utcnow
+from .db import Database, now, utcnow
 from .entries import is_owner_only_entry
-from .errors import NotFoundError, TokenError, ValidationError
+from .errors import HubError, NotFoundError, TokenEndedError, TokenError, ValidationError
 from .grants import (
     SCOPE_CREATE_ENTRY,
     SCOPES,
+    GrantDeniedError,
     GrantService,
     validate_scope_names,
 )
 from .models import (
     ENTRY_SCOPE_ALL_ACTIVE,
-    ENTRY_SCOPE_SELECTED_ONLY,
     ENTRY_SCOPES,
     AgentToken,
     Entry,
@@ -30,10 +31,90 @@ from .models import (
 ANONYMOUS_TOKEN_ID = "00000000-0000-0000-0000-000000000000"
 ANONYMOUS_TOKEN_NAME = "insecure-lan"
 
+# The only choices for the end of a token, besides never.
+TOKEN_DAYS = (30, 90)
+ENDS_SOON = timedelta(days=7)
+
 
 def insecure_mcp_enabled() -> bool:
     value = os.environ.get("GPH_INSECURE_MCP", "").strip().lower()
     return value in {"1", "true", "yes", "on"}
+
+
+def _time_left(token: AgentToken) -> timedelta | None:
+    """None without an end. An end that cannot be read counts as passed."""
+    if token.expires_at is None:
+        return None
+    try:
+        end = datetime.fromisoformat(token.expires_at)
+    except ValueError:
+        return timedelta(0)
+    return (end if end.tzinfo else end.replace(tzinfo=UTC)) - now()
+
+
+def token_state(token: AgentToken) -> str:
+    """The one rule for a token: ``active``, ``expired`` or ``revoked``.
+
+    A token has ended when now is equal to or later than its end.
+    """
+    if token.revoked_at is not None:
+        return "revoked"
+    left = _time_left(token)
+    return "active" if left is None or left > timedelta(0) else "expired"
+
+
+def ends_soon(token: AgentToken) -> bool:
+    left = _time_left(token)
+    return left is not None and left <= ENDS_SOON and token_state(token) == "active"
+
+
+def require_live(token: AgentToken) -> None:
+    """The one refusal of a token that does not work any more."""
+    state = token_state(token)
+    if state == "revoked":
+        raise TokenError("Token has been revoked")
+    if state == "expired":
+        raise TokenEndedError(token.id)
+
+
+def live_token(conn: Any, token_id: str, scope: str | None = None) -> AgentToken:
+    """Read the token now and refuse it unless it works and, if given, has the scope."""
+    row = conn.execute("SELECT * FROM agent_tokens WHERE id = ?", (token_id,)).fetchone()
+    if row is None:
+        raise TokenError("Invalid token")
+    token = row_to_token(row)
+    require_live(token)
+    if scope is not None:
+        grant = conn.execute(
+            "SELECT revoked_at FROM token_grants WHERE token_id = ? AND scope = ?",
+            (token_id, scope),
+        ).fetchone()
+        if grant is None or grant["revoked_at"] is not None:
+            raise GrantDeniedError(f"Token does not have the {scope} grant")
+    return token
+
+
+def row_to_token(row: Any) -> AgentToken:
+    return AgentToken(
+        id=row["id"],
+        name=row["name"],
+        token_hash=row["token_hash"],
+        entry_limit=json.loads(row["entry_limit"]) if row["entry_limit"] else None,
+        created_at=row["created_at"],
+        revoked_at=row["revoked_at"],
+        last_used_at=row["last_used_at"],
+        last_used_entry=row["last_used_entry"],
+        client_name=row["client_name"],
+        expires_at=row["expires_at"],
+    )
+
+
+def _end_after(days: int | None, start: datetime) -> str | None:
+    if days is None:
+        return None
+    if type(days) is not int or days not in TOKEN_DAYS:
+        raise ValidationError("Choose 30 days, 90 days or Never as the end of the token")
+    return (start + timedelta(days=days)).isoformat()
 
 
 @dataclass(frozen=True)
@@ -91,7 +172,7 @@ def _reciprocal_scope_allows(
 def decide_entry_access(
     *,
     token_id: str,
-    token_revoked_at: str | None,
+    token_live: bool,
     token_entry_limit: list[str] | None,
     grants: dict[str, bool] | None,
     entry_id: str,
@@ -102,7 +183,6 @@ def decide_entry_access(
     show_owner_only_metadata: bool = False,
 ) -> AccessDecision:
     """Evaluate the reciprocal token/entry scope and maintenance grants."""
-    token_live = token_revoked_at is None
     entry_active = entry_state == "active"
     non_owner_only = not is_owner_only_entry(entry_type, entry_allowed_modes)
     in_scope = (
@@ -139,19 +219,16 @@ def decide_entry_access(
     )
 
 
-def decision_from_rows(conn: Any, token_row: Any, entry_row: Any) -> AccessDecision:
+def decision_from_rows(conn: Any, token: AgentToken, entry_row: Any) -> AccessDecision:
     """Build the authoritative decision from fresh database rows inside a transaction."""
     grants = {scope: False for scope in SCOPES}
     for grow in conn.execute(
         "SELECT scope, revoked_at FROM token_grants WHERE token_id = ?",
-        (token_row["id"],),
+        (token.id,),
     ).fetchall():
         scope = grow["scope"]
         if scope in grants:
             grants[scope] = grow["revoked_at"] is None
-    entry_limit = (
-        json.loads(token_row["entry_limit"]) if token_row["entry_limit"] else None
-    )
     allowed_token_ids = (
         json.loads(entry_row["allowed_token_ids"])
         if entry_row["allowed_token_ids"]
@@ -162,9 +239,9 @@ def decision_from_rows(conn: Any, token_row: Any, entry_row: Any) -> AccessDecis
     }
     return decide_entry_access(
         show_owner_only_metadata=owner_discovery_enabled(conn),
-        token_id=token_row["id"],
-        token_revoked_at=token_row["revoked_at"],
-        token_entry_limit=entry_limit,
+        token_id=token.id,
+        token_live=token_state(token) == "active",
+        token_entry_limit=token.entry_limit,
         grants=grants,
         entry_id=entry_row["id"],
         entry_type=entry_row["type"],
@@ -185,7 +262,7 @@ def entry_access_decision(
     """Authoritative decision for an in-memory token/entry pair."""
     return decide_entry_access(
         token_id=token.id,
-        token_revoked_at=token.revoked_at,
+        token_live=token_state(token) == "active",
         token_entry_limit=token.entry_limit,
         grants=token.grants,
         entry_id=entry.id,
@@ -206,22 +283,33 @@ def access_preview(
     ).as_preview()
 
 
+def _limit_to_store(entry_scope: str | None, entry_limit: Any) -> list[str] | None:
+    """The entry list to save. None means every active entry, also later ones."""
+    submitted_limit: list[str] | None
+    if entry_limit is None:
+        submitted_limit = None
+    else:
+        if isinstance(entry_limit, (str, bytes)) or not isinstance(entry_limit, (list, tuple)):
+            raise ValidationError("entry_limit must contain entry ids")
+        if not all(isinstance(e, str) and e for e in entry_limit):
+            raise ValidationError("entry_limit must contain entry ids")
+        submitted_limit = [*entry_limit]
+    if entry_scope is not None and entry_scope not in ENTRY_SCOPES:
+        raise ValidationError("entry_scope must be selected_only or all_active")
+    if entry_scope == ENTRY_SCOPE_ALL_ACTIVE:
+        if submitted_limit:
+            raise ValidationError(
+                "all_active entry_scope cannot be combined with a non-empty entry_limit"
+            )
+        return None
+    # Restrictive default: omitted scope and omitted/null/empty limit
+    # select no entries. Existing non-empty caller lists stay selected_only.
+    return submitted_limit if submitted_limit else []
+
+
 class TokenStore:
     def __init__(self, db: Database):
         self.db = db
-
-    def _row_to_token(self, row: Any) -> AgentToken:
-        return AgentToken(
-            id=row["id"],
-            name=row["name"],
-            token_hash=row["token_hash"],
-            entry_limit=json.loads(row["entry_limit"]) if row["entry_limit"] else None,
-            created_at=row["created_at"],
-            revoked_at=row["revoked_at"],
-            last_used_at=row["last_used_at"],
-            last_used_entry=row["last_used_entry"],
-            client_name=row["client_name"],
-        )
 
     def create(
         self,
@@ -231,33 +319,11 @@ class TokenStore:
         entry_limit: list[str] | None = None,
         grants: Sequence[str] | None = None,
         client_name: str | None = None,
+        expires_in_days: int | None = None,
     ) -> tuple[AgentToken, str]:
         if not isinstance(name, str) or not name.strip():
             raise ValidationError("Token name is required")
-        submitted_limit: list[str] | None
-        if entry_limit is None:
-            submitted_limit = None
-        else:
-            if isinstance(entry_limit, (str, bytes)) or not isinstance(entry_limit, (list, tuple)):
-                raise ValidationError("entry_limit must contain entry ids")
-            if not all(isinstance(e, str) and e for e in entry_limit):
-                raise ValidationError("entry_limit must contain entry ids")
-            submitted_limit = list(entry_limit)
-        if entry_scope is not None and entry_scope not in ENTRY_SCOPES:
-            raise ValidationError("entry_scope must be selected_only or all_active")
-        persisted_limit: list[str] | None
-        if entry_scope == ENTRY_SCOPE_ALL_ACTIVE:
-            if submitted_limit:
-                raise ValidationError(
-                    "all_active entry_scope cannot be combined with a non-empty entry_limit"
-                )
-            persisted_limit = None
-        elif entry_scope in (None, ENTRY_SCOPE_SELECTED_ONLY):
-            # Restrictive default: omitted scope and omitted/null/empty limit
-            # select no entries. Existing non-empty caller lists stay selected_only.
-            persisted_limit = submitted_limit if submitted_limit else []
-        else:  # pragma: no cover - guarded by the ENTRY_SCOPES check above
-            raise ValidationError("entry_scope must be selected_only or all_active")
+        persisted_limit = _limit_to_store(entry_scope, entry_limit)
         granted_scopes: list[str] = []
         if grants is not None:
             # Every maintenance scope is off unless the owner explicitly grants it.
@@ -269,29 +335,32 @@ class TokenStore:
             granted_scopes = validate_scope_names(list(grants))
         token = crypto.generate_token()
         token_id = str(uuid.uuid4())
-        now = utcnow()
+        start = now()
+        created_at = start.isoformat()
+        expires_at = _end_after(expires_in_days, start)
         with self.db.transaction() as conn:
             conn.execute(
                 """INSERT INTO agent_tokens
-                   (id, name, token_hash, entry_limit, created_at, client_name)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   (id, name, token_hash, entry_limit, created_at, client_name, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (
                     token_id,
                     name,
                     crypto.hash_token(token),
                     json.dumps(persisted_limit) if persisted_limit is not None else None,
-                    now,
+                    created_at,
                     client_name,
+                    expires_at,
                 ),
             )
             for scope in granted_scopes:
                 conn.execute(
                     "INSERT INTO token_grants (token_id, scope, granted_at, granted_by, "
                     "revoked_at) VALUES (?, ?, ?, 'owner', NULL)",
-                    (token_id, scope, now),
+                    (token_id, scope, created_at),
                 )
         created = self.db.query_one("SELECT * FROM agent_tokens WHERE id = ?", (token_id,))
-        return self._with_grants(self._row_to_token(created)), token
+        return self._with_grants(row_to_token(created)), token
 
     def _with_grants(self, token: AgentToken) -> AgentToken:
         token.grants = GrantService(self.db).token_grants(token.id)
@@ -299,7 +368,7 @@ class TokenStore:
 
     def list(self) -> list[AgentToken]:
         rows = self.db.query("SELECT * FROM agent_tokens ORDER BY created_at")
-        tokens = [self._row_to_token(r) for r in rows]
+        tokens = [row_to_token(r) for r in rows]
         all_grants = GrantService(self.db).all_grants()
         for token in tokens:
             token.grants = all_grants.get(token.id, {scope: False for scope in SCOPES})
@@ -309,7 +378,7 @@ class TokenStore:
         row = self.db.query_one("SELECT * FROM agent_tokens WHERE id = ?", (token_id,))
         if not row:
             raise NotFoundError("Token not found")
-        return self._with_grants(self._row_to_token(row))
+        return self._with_grants(row_to_token(row))
 
     def revoke(self, token_id: str) -> AgentToken:
         row = self.db.query_one("SELECT * FROM agent_tokens WHERE id = ?", (token_id,))
@@ -322,12 +391,69 @@ class TokenStore:
                 )
         return self.get(token_id)
 
+    def rename(self, token_id: str, name: str) -> AgentToken:
+        """Change the owner's name for a token. The token value stays the same."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValidationError("Token name is required")
+        if token_id == ANONYMOUS_TOKEN_ID:
+            raise ValidationError("The token of the insecure developer mode keeps its name")
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE agent_tokens SET name = ? WHERE id = ?", (name.strip(), token_id)
+            )
+            return self.get(token_id)
+
+    def set_entries(
+        self, token_id: str, *, entry_scope: str | None, entry_limit: Sequence[str] | None
+    ) -> AgentToken:
+        """Change which entries a token can use. The token value stays the same."""
+        persisted_limit = _limit_to_store(entry_scope, entry_limit)
+        if token_id == ANONYMOUS_TOKEN_ID:
+            raise ValidationError("The token of the insecure developer mode keeps its entries")
+        with self.db.transaction() as conn:
+            changed = conn.execute(
+                "UPDATE agent_tokens SET entry_limit = ? WHERE id = ? AND revoked_at IS NULL",
+                (json.dumps(persisted_limit) if persisted_limit is not None else None, token_id),
+            ).rowcount
+            token = self.get(token_id)
+            if not changed:
+                raise HubError(
+                    "A revoked token cannot change. Create a new token.", code="TOKEN_REVOKED"
+                )
+            if persisted_limit is not None:
+                # A one-time link for an entry that left the list must not work later.
+                marks = ",".join("?" for _ in persisted_limit)
+                conn.execute(
+                    "DELETE FROM fetch_links WHERE token_id = ? AND used_at IS NULL"
+                    + (f" AND entry_id NOT IN ({marks})" if persisted_limit else ""),
+                    (token_id, *persisted_limit),
+                )
+        return token
+
+    def set_end(self, token_id: str, expires_in_days: int | None) -> AgentToken:
+        """Set a new end, counted from now. The token value stays the same."""
+        expires_at = _end_after(expires_in_days, now())
+        if expires_at and token_id == ANONYMOUS_TOKEN_ID:
+            raise ValidationError("The token of the insecure developer mode never ends")
+        with self.db.transaction() as conn:
+            changed = conn.execute(
+                "UPDATE agent_tokens SET expires_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (expires_at, token_id),
+            ).rowcount
+            token = self.get(token_id)
+            if not changed:
+                raise HubError(
+                    "A revoked token cannot come back. Create a new token.", code="TOKEN_REVOKED"
+                )
+        return token
+
     def ensure_anonymous(self) -> AgentToken:
         row = self.db.query_one("SELECT * FROM agent_tokens WHERE id = ?", (ANONYMOUS_TOKEN_ID,))
         if not row:
             with self.db.transaction() as conn:
                 conn.execute(
-                    """INSERT INTO agent_tokens (id, name, token_hash, entry_limit, created_at)
+                    """INSERT OR IGNORE INTO agent_tokens (id, name, token_hash, entry_limit,
+                       created_at)
                        VALUES (?, ?, ?, NULL, ?)""",
                     (
                         ANONYMOUS_TOKEN_ID,
@@ -339,7 +465,7 @@ class TokenStore:
             row = self.db.query_one(
                 "SELECT * FROM agent_tokens WHERE id = ?", (ANONYMOUS_TOKEN_ID,)
             )
-        return self._row_to_token(row)
+        return row_to_token(row)
 
     def authenticate(self, raw_token: str) -> AgentToken:
         if not raw_token:
@@ -348,15 +474,15 @@ class TokenStore:
         row = self.db.query_one("SELECT * FROM agent_tokens WHERE token_hash = ?", (token_hash,))
         if not row:
             raise TokenError("Invalid token")
-        token = self._row_to_token(row)
-        if token.revoked_at:
-            raise TokenError("Token has been revoked")
+        token = row_to_token(row)
+        require_live(token)
         return self._with_grants(token)
 
     def can_access_entry(self, token: AgentToken, entry: Entry) -> bool:
-        show = is_owner_only_entry(entry.type, entry.allowed_modes) and owner_discovery_enabled(
-            self.db.conn
-        )
+        show = False
+        if is_owner_only_entry(entry.type, entry.allowed_modes):
+            with self.db.use() as conn:
+                show = owner_discovery_enabled(conn)
         return entry_access_decision(token, entry, show_owner_only_metadata=show).discover
 
     def record_use(self, token_id: str, *, entry_id: str | None = None) -> None:

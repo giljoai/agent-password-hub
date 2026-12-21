@@ -11,9 +11,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
@@ -30,9 +30,11 @@ from .api_deps import (
 from .api_schemas import (
     ApiCallRequest,
     ApiSettingsUpdateRequest,
+    BackupNowRequest,
     BootstrapRequest,
     ChangePasswordRequest,
     EntryCreateRequest,
+    EntryDeleteRequest,
     EntryUpdateRequest,
     ExpectedRevisionRequest,
     FieldInput,
@@ -48,38 +50,51 @@ from .api_schemas import (
     SshRunRequest,
     SshSettingsUpdateRequest,
     TokenCreateRequest,
+    TokenEndUpdateRequest,
+    TokenEntriesUpdateRequest,
     TokenGrantsUpdateRequest,
+    TokenRenameRequest,
     UnlockRequest,
 )
 from .backup import commit_restore, discard_restore, prepare_restore
-from .errors import AuthError, BackupError, HubError, NotFoundError, ValidationError
+from .backup_job import overlaps
+from .errors import (
+    AuthError,
+    BackupError,
+    HubError,
+    HubLockedError,
+    NotFoundError,
+    ValidationError,
+)
 from .grants import SCOPES
-from .hub_state import HubState
-from .keyring import Keyring, keyring_path, read_key_file
+from .hub_state import STARTUP_MESSAGES, HubState
 from .models import ActivityEvent, AgentToken, Entry, Field, ImportProposal, RetirementRequest
 from .operations import bool_value, plain_value, secret_text
 from .sessions import SessionCredentials
-from .vault import Vault
+from .tokens import token_state
+from .vault import (
+    KEY_FILE_ENABLED,
+    KEY_FILE_OTHER_PATH,
+    KEY_FILE_PATH,
+    Vault,
+    is_startup_path,
+)
+from .workers import ENTRANCE, LOCK, OWNER
 
 router = APIRouter(tags=["owner"])
-_RESTORE_LOCK = threading.Lock()
+_RESTORE_REQUEST = threading.Lock()
 
 UNATTENDED_START_EXPLANATION = (
-    "Unattended start is opt-in but never automatic: the hub starts locked even when a "
-    "separate key file is configured, and key-file unlock requires an explicit unlock "
-    "action. When you enable it, the hub writes the database key to a separate file at "
-    "the configured path (recommended: a separate volume or host secret, file mode "
-    "0600). Anyone who can read that file can unlock the vault, so restrict it to mode "
-    "0600 and remove it to disable key-file unlock. Never embed the owner password in a "
-    "compose file or image."
+    "When this is on, the hub opens the vault by itself each time it starts. Agents with a "
+    "valid token can then work after a restart. It signs nobody in: the website always asks "
+    "for the owner password. It is off by default."
 )
 KEY_FILE_EXPLANATION = (
-    "Starts locked: enabling a key file does not unlock the vault on restart. The key "
-    "file holds the raw database key and is used only when an owner explicitly chooses "
-    "key-file unlock and the configured path is available at runtime. Keep it out of the "
-    "vault directory, restrict it to mode 0600 and remove it to disable key-file unlock. "
-    "Deployment configuration decides whether the stored path is available after a future "
-    "restart."
+    "Warning: anyone who gets both the key file and the vault data can open the vault. Keep "
+    "the key file away from the vault data and the backups."
+)
+KEY_FILE_LOCK_NOTE = (
+    "Lock works at once, but a restart opens the vault again while the key file is on."
 )
 
 
@@ -159,6 +174,8 @@ def _token_dict(token: AgentToken) -> dict[str, Any]:
         "entry_limit": token.entry_limit,
         "created_at": token.created_at,
         "revoked_at": token.revoked_at,
+        "expires_at": token.expires_at,
+        "state": token_state(token),
         "last_used_at": token.last_used_at,
         "last_used_entry": token.last_used_entry,
         "grants": grants,
@@ -232,7 +249,10 @@ def _validate_base_url(value: str) -> str:
         raise ValidationError("base_url is required")
     if any(ch in cleaned for ch in _BASE_URL_FORBIDDEN):
         raise ValidationError("base_url must be a single line")
-    parts = urlsplit(cleaned)
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:  # its text quotes the address, with any password in it
+        raise ValidationError("Base URL is not a valid address") from None
     if parts.scheme.lower() not in {"http", "https"}:
         raise ValidationError("Base URL must use http or https")
     if not parts.hostname:
@@ -368,35 +388,59 @@ def _check_login_rate_limit(state: HubState, request: Request) -> None:
     limit = state.config.login_per_ip_per_minute
     if not state.vault.locked:
         with contextlib.suppress(HubError):
-            limit = int(state.settings.get_limits().get("login_per_ip_per_minute", limit))
+            limit = state.settings.login_limit()
     key = f"login:{client_ip(request)}"
     if not state.login_limiter.allow(key, max_events=limit, window_seconds=60):
         raise HubError("Too many authentication attempts", code="RATE_LIMITED")
 
 
-def _verify_password(state: HubState, password: str) -> None:
-    keyring = Keyring.load(state.vault.db_path)
-    keyring.unwrap_password(password)
-
-
-def _key_file_info(state: HubState) -> dict[str, Any]:
+def key_file_info(state: HubState) -> dict[str, Any]:
+    """Key-file setting and last start, for a signed-in owner only."""
+    startup_path = state.config.key_file_path
     info: dict[str, Any] = {
         "enabled": False,
         "path": None,
-        "configured_path": str(state.config.key_file_path)
-        if state.config.key_file_path is not None
-        else None,
+        "other_path": None,
+        "configured_path": str(startup_path) if startup_path is not None else None,
+        "used_at_restart": False,
+        "last_start": {
+            "status": state.startup_status,
+            "message": STARTUP_MESSAGES[state.startup_status],
+        },
     }
     if state.vault.locked:
         return info
-    db = state.vault._require_unlocked()
-    rows = db.query(
-        "SELECT key, value FROM meta WHERE key IN ('key_file_enabled', 'key_file_path')"
+    data = state.vault.key_file_setting()
+    info["enabled"] = data.get(KEY_FILE_ENABLED) == "1"
+    info["path"] = data.get(KEY_FILE_PATH)
+    info["other_path"] = data.get(KEY_FILE_OTHER_PATH)
+    info["used_at_restart"] = bool(
+        info["enabled"]
+        and info["path"]
+        and startup_path is not None
+        and is_startup_path(info["path"], startup_path)
     )
-    data = {str(row["key"]): row["value"] for row in rows}
-    info["enabled"] = data.get("key_file_enabled") == "1"
-    info["path"] = data.get("key_file_path")
     return info
+
+
+def save_key_file_setting(state: HubState, enabled: bool, path: str | None) -> None:
+    """Turn automatic opening on or off. The startup path itself comes only from
+    ``GPH_KEY_FILE_PATH`` and is never changed here."""
+    folder = state.backups.folder
+
+    def check(chosen: Path) -> None:
+        # A path with a null byte is refused later, like every other that cannot exist.
+        if folder and "\0" not in str(chosen) and overlaps(chosen.parent, folder):
+            raise ValidationError(
+                "The folder of the key file must be separate from the backup folder. Anyone "
+                "who gets both can open the vault. Choose another path. The startup setting "
+                "was not changed."
+            )
+
+    chosen = path or state.vault.key_file_setting().get(KEY_FILE_PATH)
+    state.vault.set_key_file_enabled(
+        enabled, chosen or state.config.key_file_path, check=check
+    )
 
 
 def _settings_dict(state: HubState) -> dict[str, Any]:
@@ -405,9 +449,11 @@ def _settings_dict(state: HubState) -> dict[str, Any]:
         **settings.to_dict(),
         "link_lifetime_min_seconds": 15,
         "link_lifetime_max_seconds": 300,
-        "key_file": _key_file_info(state),
+        "key_file": key_file_info(state),
         "unattended_start_explanation": UNATTENDED_START_EXPLANATION,
         "key_file_explanation": KEY_FILE_EXPLANATION,
+        "key_file_lock_note": KEY_FILE_LOCK_NOTE,
+        "automatic_backup": state.backups.info(),
     }
 
 
@@ -428,18 +474,20 @@ async def _json_body(request: Request, model: type[BaseModel]) -> Any:
 @router.get("/bootstrap/status")
 def bootstrap_status(request: Request) -> dict[str, Any]:
     state = get_state(request)
-    configured = state.vault.db_path.exists()
+    first_run, blocked = state.vault.first_run, state.vault.blocked_by
     return {
-        "configured": configured,
+        "configured": not first_run,
         "locked": state.vault.locked,
-        "bootstrap_allowed": (not configured) and is_loopback(request),
+        "bootstrap_allowed": first_run and is_loopback(request),
+        "blocked_by": blocked.code if blocked else None,
     }
 
 
 @router.post("/bootstrap", status_code=201)
 def bootstrap(request: Request, body: BootstrapRequest) -> dict[str, Any]:
     state = get_state(request)
-    if state.vault.db_path.exists():
+    state.vault.check_files()
+    if not state.vault.first_run:
         raise HubError("Hub is already configured", code="ALREADY_CONFIGURED")
     if not is_loopback(request):
         raise HubError("First-run setup is only allowed from loopback", code="FORBIDDEN")
@@ -456,48 +504,20 @@ def bootstrap(request: Request, body: BootstrapRequest) -> dict[str, Any]:
 
 
 @router.post("/auth/unlock")
+@ENTRANCE
 def unlock(request: Request, body: UnlockRequest) -> Response:
     state = get_state(request)
-    if not state.vault.db_path.exists():
-        raise AuthError("Vault does not exist")
     _check_login_rate_limit(state, request)
-    if state.vault.locked:
-        state.vault.unlock(body.password)
-    else:
-        _verify_password(state, body.password)
-    credentials = state.sessions.create()
-    return _session_response(state, credentials)
-
-
-@router.post("/auth/unlock-keyfile")
-def unlock_keyfile(request: Request) -> Response:
-    state = get_state(request)
-    if not state.vault.db_path.exists():
-        raise AuthError("Vault does not exist")
-    _check_login_rate_limit(state, request)
-    path = state.config.key_file_path
-    if path is None:
-        raise ValidationError("Key-file unlock is not configured")
-    if state.vault.locked:
-        state.vault.unlock_with_key_file(path)
-    else:
-        try:
-            key = read_key_file(path)
-        except HubError:
-            raise
-        except Exception:
-            raise AuthError("Key file does not unlock this vault") from None
-        if key != state.vault._db_key:
-            raise AuthError("Key file does not unlock this vault")
-    credentials = state.sessions.create()
+    credentials = state.sessions.sign_in(body.password)
     return _session_response(state, credentials)
 
 
 @router.get("/auth/status")
 def auth_status(request: Request) -> dict[str, Any]:
     state = get_state(request)
-    configured = state.vault.db_path.exists()
-    locked = True if not configured else state.vault.locked
+    first_run, blocked = state.vault.first_run, state.vault.blocked_by
+    configured = not first_run
+    locked = first_run or state.vault.locked
     authenticated = False
     reauth_required: bool | None = None
     token = request.cookies.get(state.config.cookie_name)
@@ -506,14 +526,15 @@ def auth_status(request: Request) -> dict[str, Any]:
             state.sessions.verify(token, touch=False)
             authenticated = True
             reauth_required = state.sessions.requires_reauth(token)
-        except HubError:
+        except (AuthError, HubLockedError):
             authenticated = False
     return {
         "configured": configured,
         "locked": locked,
         "authenticated": authenticated,
         "reauth_required": reauth_required,
-        "bootstrap_allowed": (not configured) and is_loopback(request),
+        "bootstrap_allowed": first_run and is_loopback(request),
+        "blocked_by": blocked.code if blocked else None,
     }
 
 
@@ -526,7 +547,7 @@ def reauth(
     del ctx
     state = get_state(request)
     _check_login_rate_limit(state, request)
-    _verify_password(state, body.password)
+    state.vault.verify_password(body.password)
     token = request.cookies.get(state.config.cookie_name)
     assert token is not None
     record = state.sessions.mark_reauthenticated(token)
@@ -534,9 +555,15 @@ def reauth(
 
 
 @router.post("/auth/lock")
-def lock(request: Request, ctx: CsrfDep) -> Response:
+@LOCK
+def lock(request: Request) -> Response:
     state = get_state(request)
-    state.sessions.delete(ctx.session_token)
+    token = request.cookies.get(state.config.cookie_name)
+    if not token:
+        raise AuthError("Authentication required")
+    # From memory, so that nothing can hold up Lock.
+    state.sessions.recall(token, request.headers.get("X-CSRF-Token") or "")
+    # This ends every session. Their rows go away when the vault is opened again.
     state.vault.lock()
     response = Response(content=_json_bytes({"locked": True}), media_type="application/json")
     _clear_cookies(response, state)
@@ -567,11 +594,10 @@ def change_password(
 
 
 @router.post("/auth/recover")
+@ENTRANCE
 def recover(request: Request, body: RecoverRequest) -> Response:
     state = get_state(request)
     new_recovery_key = state.vault.recover(body.recovery_key, body.new_password)
-    if not state.vault.locked:
-        state.vault.lock()
     response = Response(
         content=_json_bytes(
             {
@@ -709,6 +735,21 @@ def retire_entry(
     return {"entry": _entry_dict(entry, include_values=True)}
 
 
+@router.post("/entries/{entry_id}/delete")
+def delete_entry(
+    request: Request,
+    entry_id: str,
+    body: EntryDeleteRequest,
+    _: FreshCsrfDep,
+) -> dict[str, Any]:
+    """Delete a retired entry for good. Backups made before this still hold it."""
+    state = get_state(request)
+    entry = state.vault.delete_entry(
+        entry_id, expected_revision=body.expected_revision, confirm_name=body.confirm_name
+    )
+    return {"deleted": {"id": entry.id, "name": entry.name}}
+
+
 @router.post("/entries/{entry_id}/reveal")
 def reveal_field(
     request: Request,
@@ -785,11 +826,9 @@ async def ssh_generate_key(
     _: CsrfDep,
 ) -> dict[str, Any]:
     state = get_state(request)
-    result = await state.ssh_ops.generate_key(
+    return await state.ssh_ops.generate_key(
         entry_id, expected_revision=body.expected_revision
     )
-    updated = state.vault.get_entry(entry_id)
-    return {**result, "revision": updated.revision}
 
 
 @router.post("/entries/{entry_id}/ssh/import-key")
@@ -800,11 +839,9 @@ async def ssh_import_key(
     _: CsrfDep,
 ) -> dict[str, Any]:
     state = get_state(request)
-    result = await state.ssh_ops.import_key(
+    return await state.ssh_ops.import_key(
         entry_id, body.private_key, expected_revision=body.expected_revision
     )
-    updated = state.vault.get_entry(entry_id)
-    return {**result, "revision": updated.revision}
 
 
 @router.post("/entries/{entry_id}/ssh/test-connection")
@@ -860,7 +897,7 @@ def update_api_settings(
         fields.append(_plain_field("attach_mode", body.attach_mode))
     if body.header_name is not None:
         clean_header = _validate_single_line(body.header_name, "header_name").strip()
-        if not clean_header or not _HEADER_NAME_PATTERN.match(clean_header):
+        if clean_header and not _HEADER_NAME_PATTERN.match(clean_header):
             raise ValidationError("header_name is not a valid HTTP header name")
         fields.append(_plain_field("header_name", clean_header))
     if body.header_prefix is not None:
@@ -873,7 +910,7 @@ def update_api_settings(
         clean_param = _validate_single_line(
             body.query_param_name, "query_param_name"
         ).strip()
-        if not clean_param or any(ch.isspace() or ch in {"&", "#", "="} for ch in clean_param):
+        if any(ch.isspace() or ch in {"&", "#", "="} for ch in clean_param):
             raise ValidationError("query_param_name is not a valid query parameter name")
         fields.append(_plain_field("query_param_name", clean_param))
     if body.username is not None:
@@ -941,14 +978,16 @@ def update_ssh_settings(
             fields.append(_plain_field("machine", linked.name))
     else:
         raise ValidationError("SSH settings apply only to SSH access or sudo/Linux admin entries")
-    updated = state.vault.update_entry(
-        entry_id,
-        expected_revision=body.expected_revision,
-        fields=fields,
-    )
+    with state.vault.change():
+        updated = state.vault.update_entry(
+            entry_id,
+            expected_revision=body.expected_revision,
+            fields=fields,
+        )
+        ssh_settings = _ssh_settings_dict(state, entry_id)
     return {
         "entry": _entry_dict(updated, include_values=True),
-        "ssh_settings": _ssh_settings_dict(state, entry_id),
+        "ssh_settings": ssh_settings,
     }
 
 
@@ -1010,6 +1049,7 @@ def create_token(
         entry_scope=body.entry_scope,
         entry_limit=body.entry_limit,
         grants=list(body.grants) if body.grants is not None else None,
+        expires_in_days=body.expires_in_days,
     )
     return {"token": _token_dict(token), "raw_token": raw_token, "raw_token_shown_once": True}
 
@@ -1030,6 +1070,42 @@ def update_token_grants(
     state = get_state(request)
     token = state.vault.set_token_grants(token_id, dict(body.grants))
     return {"token": _token_dict(token)}
+
+
+@router.patch("/tokens/{token_id}/name")
+def rename_token(
+    request: Request,
+    token_id: str,
+    body: TokenRenameRequest,
+    _: CsrfDep,
+) -> dict[str, Any]:
+    state = get_state(request)
+    return {"token": _token_dict(state.vault.rename_token(token_id, body.name))}
+
+
+@router.patch("/tokens/{token_id}/entries")
+def update_token_entries(
+    request: Request,
+    token_id: str,
+    body: TokenEntriesUpdateRequest,
+    _: CsrfDep,
+) -> dict[str, Any]:
+    state = get_state(request)
+    token = state.vault.set_token_entries(
+        token_id, entry_scope=body.entry_scope, entry_limit=body.entry_limit
+    )
+    return {"token": _token_dict(token)}
+
+
+@router.patch("/tokens/{token_id}/expiry")
+def update_token_end(
+    request: Request,
+    token_id: str,
+    body: TokenEndUpdateRequest,
+    _: CsrfDep,
+) -> dict[str, Any]:
+    state = get_state(request)
+    return {"token": _token_dict(state.vault.set_token_end(token_id, body.expires_in_days))}
 
 
 @router.post("/tokens/{token_id}/revoke")
@@ -1073,6 +1149,19 @@ def get_retirement_request(request: Request, request_id: str, _: OwnerDep) -> di
     )}
 
 
+def _decide_retirement(
+    request: Request, request_id: str, *, approve: bool, note: str | None
+) -> dict[str, Any]:
+    state = get_state(request)
+    with state.vault.change():
+        decided = state.maintenance.decide_retirement(request_id, approve=approve, note=note)
+        entry = state.vault.get_entry(decided.entry_id)
+    return {
+        "request": _retirement_request_dict(decided),
+        "entry": _entry_dict(entry, include_values=False),
+    }
+
+
 @router.post("/retirement-requests/{request_id}/decide")
 def decide_retirement(
     request: Request,
@@ -1080,17 +1169,7 @@ def decide_retirement(
     body: RetirementDecisionRequest,
     _: CsrfDep,
 ) -> dict[str, Any]:
-    state = get_state(request)
-    decided = state.maintenance.decide_retirement(
-        request_id,
-        approve=body.approve,
-        note=body.note,
-    )
-    entry = state.vault.get_entry(decided.entry_id)
-    return {
-        "request": _retirement_request_dict(decided),
-        "entry": _entry_dict(entry, include_values=False),
-    }
+    return _decide_retirement(request, request_id, approve=body.approve, note=body.note)
 
 
 @router.post("/retirement-requests/{request_id}/approve")
@@ -1100,15 +1179,7 @@ def approve_retirement(
     body: RetirementDecisionRequest,
     _: CsrfDep,
 ) -> dict[str, Any]:
-    state = get_state(request)
-    decided = state.maintenance.decide_retirement(
-        request_id, approve=True, note=body.note
-    )
-    entry = state.vault.get_entry(decided.entry_id)
-    return {
-        "request": _retirement_request_dict(decided),
-        "entry": _entry_dict(entry, include_values=False),
-    }
+    return _decide_retirement(request, request_id, approve=True, note=body.note)
 
 
 @router.post("/retirement-requests/{request_id}/reject")
@@ -1118,15 +1189,7 @@ def reject_retirement(
     body: RetirementDecisionRequest,
     _: CsrfDep,
 ) -> dict[str, Any]:
-    state = get_state(request)
-    decided = state.maintenance.decide_retirement(
-        request_id, approve=False, note=body.note
-    )
-    entry = state.vault.get_entry(decided.entry_id)
-    return {
-        "request": _retirement_request_dict(decided),
-        "entry": _entry_dict(entry, include_values=False),
-    }
+    return _decide_retirement(request, request_id, approve=False, note=body.note)
 
 
 # ---- activity ------------------------------------------------------------
@@ -1170,19 +1233,7 @@ def update_settings(
     if updates:
         state.settings.update(**updates)
     if body.key_file_enabled is not None:
-        if body.key_file_enabled:
-            path_value = body.key_file_path or (
-                str(state.config.key_file_path)
-                if state.config.key_file_path is not None
-                else None
-            )
-            if not path_value:
-                raise ValidationError("A key-file path is required when enabling key-file unlock")
-            written = state.vault.set_key_file_enabled(True, path=Path(path_value))
-            state.config.key_file_path = written
-        else:
-            state.vault.set_key_file_enabled(False)
-            state.config.key_file_path = None
+        save_key_file_setting(state, body.key_file_enabled, body.key_file_path)
     return {"settings": _settings_dict(state)}
 
 
@@ -1196,12 +1247,16 @@ def download_backup(request: Request, _: FreshDep) -> Response:
     return Response(
         content=data,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": 'attachment; filename="password-hub-backup.gphbackup"'},
+        headers={"Content-Disposition": 'attachment; filename="giljo-aph-backup.gphbackup"'},
     )
 
 
-def _restore_target_exists(db_path: Path) -> bool:
-    return db_path.exists() or keyring_path(db_path).exists()
+@router.post("/backup/now")
+def back_up_now(request: Request, body: BackupNowRequest, _: CsrfDep) -> dict[str, Any]:
+    """Save a backup in the mounted backup folder. Shows nothing from the vault."""
+    state = get_state(request)
+    state.backups.back_up_now(confirm_folder=body.confirm_folder)
+    return {"automatic_backup": state.backups.info()}
 
 
 def _authenticate_restore_owner(request: Request) -> None:
@@ -1219,16 +1274,23 @@ def _authenticate_restore_owner(request: Request) -> None:
         raise HubError("Fresh authentication required", code="REAUTH_REQUIRED")
 
 
-@router.post("/backup/restore")
-async def restore_backup(request: Request) -> Response:
+def _may_restore(request: Request) -> bool:
+    """Refuse before the upload is read. Returns if a vault was there at that moment."""
     state = get_state(request)
-    db_path = state.vault.db_path
-    existed_at_start = _restore_target_exists(db_path)
+    # First, so a refused upload leaves no new file beside the recovery files.
+    state.vault.check_files()
+    existed_at_start = not state.vault.first_run
     if existed_at_start:
         _authenticate_restore_owner(request)
     elif not is_loopback(request):
         raise HubError("Restore on a clean host is only allowed from loopback", code="FORBIDDEN")
+    return existed_at_start
 
+
+@router.post("/backup/restore")
+async def restore_backup(request: Request) -> Response:
+    state = get_state(request)
+    existed_at_start = await OWNER.run(_may_restore, request)
     content_type = request.headers.get("content-type", "")
     password: str | None = None
     recovery_key: str | None = None
@@ -1257,11 +1319,28 @@ async def restore_backup(request: Request) -> Response:
         raise HubError("Backup upload is too large", code="PAYLOAD_TOO_LARGE")
     if not password and not recovery_key:
         raise ValidationError("A backup password or recovery key is required")
+    return await OWNER.run(
+        _restore, request, data, password, recovery_key, confirmed, existed_at_start
+    )
 
+
+def _restore(
+    request: Request,
+    data: bytes,
+    password: str | None,
+    recovery_key: str | None,
+    confirmed: bool,
+    existed_at_start: bool,
+) -> Response:
+    state = get_state(request)
+    db_path = state.vault.db_path
     prepared = None
-    with _RESTORE_LOCK:
+    # Made before anything is replaced, so that the owner can sign in after every end.
+    fresh = Vault(db_path)
+    with _RESTORE_REQUEST:
         def check_existing_gate() -> bool:
-            exists_now = _restore_target_exists(db_path)
+            state.vault.check_files()
+            exists_now = not state.vault.first_run
             if exists_now or existed_at_start:
                 _authenticate_restore_owner(request)
                 if not confirmed:
@@ -1290,20 +1369,21 @@ async def restore_backup(request: Request) -> Response:
             )
             # Recheck again immediately before locking and swapping.
             allow_replace = check_existing_gate()
-            locked_here = False
-            if not state.vault.locked:
-                state.vault.lock()
-                locked_here = True
+            old = state.vault
+            locked_here = not old.locked
+            # Not only locked: a sign-in that runs now would open the old files again.
+            old.retire()
             try:
-                result_path = commit_restore(prepared, allow_replace=allow_replace)
+                commit_restore(prepared, allow_replace=allow_replace)
             except BackupError as exc:
                 details = dict(exc.details)
                 details["vault_locked"] = state.vault.locked
                 if locked_here:
                     details["sessions_ended"] = True
                 raise BackupError(exc.message, code=exc.code, details=details) from exc
-            prepared = None
-            state.replace_vault(Vault(result_path))
+            finally:
+                if state.vault is old:  # else a first-run setup was faster
+                    state.replace_vault(fresh)
         finally:
             if prepared is not None:
                 discard_restore(prepared)
@@ -1321,19 +1401,27 @@ async def restore_backup(request: Request) -> Response:
 def _store_proposals(
     state: HubState, proposals: list[ImportProposal]
 ) -> tuple[str, list[dict[str, Any]]]:
+    preview = state.vault.import_preview(proposals)
     state.purge_import_proposals()
     import_id = str(uuid.uuid4())
     state.import_proposals[import_id] = (proposals, time.time())
-    preview = state.vault.import_preview(proposals)
     return import_id, preview
 
 
+async def _import_body(request: Request) -> Any:
+    """The form with the uploaded files, or the checked JSON body."""
+    if request.headers.get("content-type", "").startswith("multipart/form-data"):
+        return await request.form()
+    return await _json_body(request, ImportProposeRequest)
+
+
 @router.post("/import/propose")
-async def propose_import(request: Request, _: CsrfDep) -> dict[str, Any]:
+def propose_import(
+    request: Request, _: CsrfDep, body: Annotated[Any, Depends(_import_body)]
+) -> dict[str, Any]:
     state = get_state(request)
-    content_type = request.headers.get("content-type", "")
-    if content_type.startswith("multipart/form-data"):
-        form = await request.form()
+    if not isinstance(body, ImportProposeRequest):
+        form = body
         uploads = form.getlist("files")
         if not uploads:
             single = form.get("file")
@@ -1354,7 +1442,7 @@ async def propose_import(request: Request, _: CsrfDep) -> dict[str, Any]:
                 if filename in used:
                     filename = f"{index}-{filename}"
                 used.add(filename)
-                data = await upload.read()
+                data = upload.file.read()
                 if len(data) > state.config.max_body_bytes:
                     raise HubError("Uploaded file is too large", code="PAYLOAD_TOO_LARGE")
                 target = tmp_path / filename
@@ -1362,7 +1450,6 @@ async def propose_import(request: Request, _: CsrfDep) -> dict[str, Any]:
                 paths.append(target)
             proposals = state.vault.import_scan_files(paths)
     else:
-        body: ImportProposeRequest = await _json_body(request, ImportProposeRequest)
         if body.directory is not None:
             directory = Path(body.directory)
             if not directory.is_dir():
@@ -1383,13 +1470,8 @@ def confirm_import(
 ) -> dict[str, Any]:
     state = get_state(request)
     state.purge_import_proposals()
-    cached = state.import_proposals.get(import_id)
-    if cached is None:
-        raise NotFoundError("Import proposal not found or expired")
-    proposals, _created = cached
-    result = state.vault.import_apply(proposals, confirm=body.confirm)
-    if body.confirm:
-        del state.import_proposals[import_id]
+    with state.import_proposal(import_id) as proposals:
+        result = state.vault.import_apply(proposals, confirm=body.confirm)
     return {
         "created": result.created,
         "updated": result.updated,

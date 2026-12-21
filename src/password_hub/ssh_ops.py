@@ -7,11 +7,13 @@ message; command output is capped and redacted before it is returned.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, cast
 
 import asyncssh
 
 from .errors import (
+    ActionNotRecordedError,
     BadKeyFormatError,
     HostKeyChangedError,
     HostKeyUnverifiedError,
@@ -21,12 +23,17 @@ from .errors import (
     PassphraseProtectedKeyError,
     SudoNotAllowedError,
     ValidationError,
+    logger,
+    type_and_place,
 )
 from .models import AgentToken, Entry
 from .operations import (
+    HostKeyPin,
     HostKeyStore,
+    RemoteAction,
     all_secret_strings,
     bool_value,
+    check_still_allowed,
     check_token_access,
     has_field,
     load_entry_for_operation,
@@ -36,11 +43,17 @@ from .operations import (
 )
 from .settings import DEFAULT_LIMITS, SettingsService
 from .vault import Vault
+from .workers import AGENTS, OWNER, Workers
 
 DEFAULT_SSH_TIMEOUT_SECONDS = DEFAULT_LIMITS["ssh_run_timeout_seconds"]
 DEFAULT_SSH_OUTPUT_LIMIT_BYTES = DEFAULT_LIMITS["ssh_run_output_limit_bytes"]
 TRUNCATION_MARKER = "\n[output truncated]"
 NOOP_COMMAND = "true"
+
+
+def new_private_key() -> str:
+    """A fresh Ed25519 private key as text."""
+    return str(asyncssh.generate_private_key("ssh-ed25519").export_private_key().decode("ascii"))
 
 
 class _PinnedHostKeyClient(asyncssh.SSHClient):
@@ -178,7 +191,22 @@ class SshEngine:
             f"{host}, then confirm the connection using the hub entry {entry.name}."
         )
 
-    async def generate_key(
+    def _save_key(
+        self, entry: Entry, private_text: str, action: str, *, expected_revision: int | None
+    ) -> Entry:
+        with self._vault.change():
+            updated = self._vault.update_entry(
+                entry.id,
+                expected_revision=(
+                    entry.revision if expected_revision is None else expected_revision
+                ),
+                fields=[{"label": "private_key", "kind": "secret", "value": private_text}],
+            )
+            self._activity(action, "ok", entry, field="private_key")
+        return updated
+
+    @OWNER
+    def generate_key(
         self, entry_ref: str, *, expected_revision: int | None = None
     ) -> dict[str, Any]:
         """Create an Ed25519 key pair, store the private half in the entry, return public."""
@@ -186,29 +214,26 @@ class SshEngine:
         if not has_field(entry, "private_key"):
             raise ValidationError("Entry has no private_key field")
         try:
-            key = asyncssh.generate_private_key("ssh-ed25519")
-            private_text = key.export_private_key().decode("ascii")
+            private_text = new_private_key()
+            key = asyncssh.import_private_key(private_text)
             public_text = key.export_public_key().decode("ascii").strip()
             fingerprint = key.get_fingerprint()
         except asyncssh.KeyGenerationError as exc:  # pragma: no cover - defensive
             raise OperationFailedError("Could not generate key") from exc
-        self._vault.update_entry(
-            entry.id,
-            expected_revision=(
-                entry.revision if expected_revision is None else expected_revision
-            ),
-            fields=[{"label": "private_key", "kind": "secret", "value": private_text}],
+        updated = self._save_key(
+            entry, private_text, "ssh_key_generated", expected_revision=expected_revision
         )
-        self._activity("ssh_key_generated", "ok", entry, field="private_key")
         return {
             "entry": entry.name,
             "public_key": public_text,
             "algorithm": "ssh-ed25519",
             "fingerprint": fingerprint,
             "copyable_instruction": self._public_key_instruction(entry),
+            "revision": updated.revision,
         }
 
-    async def import_key(
+    @OWNER
+    def import_key(
         self, entry_ref: str, private_key: str, *, expected_revision: int | None = None
     ) -> dict[str, Any]:
         """Validate and store an existing private key; reject passphrase-protected keys."""
@@ -233,26 +258,19 @@ class SshEngine:
             raise BadKeyFormatError("Could not read private key") from exc
         public_text = key.export_public_key().decode("ascii").strip()
         fingerprint = key.get_fingerprint()
-        self._vault.update_entry(
-            entry.id,
-            expected_revision=(
-                entry.revision if expected_revision is None else expected_revision
-            ),
-            fields=[
-                {
-                    "label": "private_key",
-                    "kind": "secret",
-                    "value": private_key.strip() + "\n",
-                }
-            ],
+        updated = self._save_key(
+            entry,
+            private_key.strip() + "\n",
+            "ssh_key_imported",
+            expected_revision=expected_revision,
         )
-        self._activity("ssh_key_imported", "ok", entry, field="private_key")
         return {
             "entry": entry.name,
             "public_key": public_text,
             "algorithm": key.get_algorithm(),
             "fingerprint": fingerprint,
             "copyable_instruction": self._public_key_instruction(entry),
+            "revision": updated.revision,
         }
 
     # ---- connection ------------------------------------------------------
@@ -263,6 +281,7 @@ class SshEngine:
         timeout: float,
         check_access_token: AgentToken | None = None,
         require_pinned: bool = False,
+        workers: Workers = OWNER,
     ) -> tuple[asyncssh.SSHClientConnection, str | None, str | None, bool]:
         """Connect with key-only auth and pinned host key.
 
@@ -277,7 +296,7 @@ class SshEngine:
             check_token_access(self._vault, check_access_token, entry)
         host, port, username = self._connection_params(entry)
         keypair = self._load_key(entry)
-        pin = self.host_keys.get(entry.id)
+        pin = await workers.finish(self.host_keys.get, entry.id)
         if require_pinned and pin is None:
             raise HostKeyUnverifiedError(
                 "Host key is not pinned yet; the owner must run Test connection first"
@@ -307,8 +326,11 @@ class SshEngine:
             asyncssh.Error,
         ) as exc:
             if client.mismatch and pin is not None and client.presented_key is not None:
-                self.host_keys.record_pending(
-                    entry.id, client.presented_key, client.presented_fingerprint or ""
+                await workers.finish(
+                    self.host_keys.record_pending,
+                    entry.id,
+                    client.presented_key,
+                    client.presented_fingerprint or "",
                 )
                 raise HostKeyChangedError(
                     "Server host key changed; the owner must accept the new key"
@@ -317,13 +339,17 @@ class SshEngine:
                 raise OperationFailedError("SSH authentication failed") from exc
             raise OperationFailedError("SSH connection failed") from exc
         except Exception as exc:
+            logger.error("Unexpected error in an SSH connection: %s", type_and_place(exc))
             raise OperationFailedError("SSH connection failed") from exc
         if client.mismatch and pin is not None:
             conn.close()
             await conn.wait_closed()
             if client.presented_key is not None:
-                self.host_keys.record_pending(
-                    entry.id, client.presented_key, client.presented_fingerprint or ""
+                await workers.finish(
+                    self.host_keys.record_pending,
+                    entry.id,
+                    client.presented_key,
+                    client.presented_fingerprint or "",
                 )
             raise HostKeyChangedError(
                 "Server host key changed; the owner must accept the new key"
@@ -334,12 +360,28 @@ class SshEngine:
     async def test_connection(self, entry_ref: str) -> dict[str, Any]:
         """Connect, run a no-op command and record the host key on success."""
         entry: Entry | None = None
-        try:
+
+        def prepare() -> tuple[Entry, float]:
+            nonlocal entry  # a failure is recorded with what is known
             entry = load_entry_for_operation(self._vault, entry_ref)
-            _, max_timeout = self._limits()
-            timeout = min(30.0, max_timeout)
+            return entry, min(30.0, self._limits()[1])
+
+        def save(found: Entry, key: str | None, fingerprint: str | None) -> HostKeyPin | None:
+            pin = self.host_keys.get(found.id)
+            if key is not None:
+                pin = self.host_keys.record_verified(found.id, key, fingerprint or "")
+                if pin.host_key != key:
+                    self.host_keys.record_pending(found.id, key, fingerprint or "")
+                    raise HostKeyChangedError(
+                        "Server host key changed; the owner must accept the new key"
+                    )
+            self._activity("test_connection", "ok", found)
+            return pin
+
+        try:
+            found, timeout = await OWNER.finish(prepare)
             conn, presented_key, presented_fp, had_pin = await self._connect(
-                entry, timeout=timeout
+                found, timeout=timeout
             )
             try:
                 result = await conn.run(NOOP_COMMAND, check=False, timeout=timeout)
@@ -348,24 +390,11 @@ class SshEngine:
                 await conn.wait_closed()
             if result.exit_status != 0:
                 raise OperationFailedError("SSH test command failed")
-            pin = self.host_keys.get(entry.id)
-            if presented_key is not None:
-                stored = self.host_keys.record_verified(
-                    entry.id, presented_key, presented_fp or ""
-                )
-                pin = stored
-                if stored.host_key != presented_key:
-                    self.host_keys.record_pending(
-                        entry.id, presented_key, presented_fp or ""
-                    )
-                    raise HostKeyChangedError(
-                        "Server host key changed; the owner must accept the new key"
-                    )
             del had_pin
-            self._activity("test_connection", "ok", entry)
-            host, port, username = self._connection_params(entry)
+            pin = await OWNER.finish(save, found, presented_key, presented_fp)
+            host, port, username = self._connection_params(found)
             return {
-                "entry": entry.name,
+                "entry": found.name,
                 "host": host,
                 "port": port,
                 "username": username,
@@ -374,7 +403,8 @@ class SshEngine:
                 "ok": True,
             }
         except HubError as exc:
-            self._activity(
+            await OWNER.finish(
+                self._activity,
                 "test_connection",
                 "denied" if exc.code in {"HUB_MODE_NOT_ALLOWED"} else "error",
                 entry,
@@ -395,14 +425,26 @@ class SshEngine:
         """Run one command on the entry's stored host and return redacted output."""
         entry: Entry | None = None
         field = None
-        try:
+        action = RemoteAction()
+        workers = AGENTS if token is not None else OWNER
+
+        def prepare() -> tuple[Entry, int, float]:
+            nonlocal entry  # a failure is recorded with what is known
             entry = load_entry_for_operation(self._vault, entry_ref, token=token)
             check_token_access(self._vault, token, entry)
+            return entry, *self._limits()
+
+        def save(found: Entry, key: str | None, had_pin: bool) -> None:
+            if key is not None and had_pin:
+                self.host_keys.touch_verified(found.id, expected_host_key=key)
+            self._record_run("ok", found, token, source_address, field)
+
+        try:
+            found, output_limit, max_timeout = await workers.finish(prepare)
             if not isinstance(command, str) or not command.strip():
                 raise ValidationError("Command is required")
             if "\x00" in command:
                 raise ValidationError("Command contains an invalid character")
-            output_limit, max_timeout = self._limits()
             if timeout_seconds is None:
                 timeout = min(float(DEFAULT_SSH_TIMEOUT_SECONDS), max_timeout)
             else:
@@ -417,20 +459,21 @@ class SshEngine:
                 timeout = float(timeout_seconds)
 
             sudo_password: str | None = None
-            allow_sudo = bool_value(entry, "allow_sudo", default=False)
+            allow_sudo = bool_value(found, "allow_sudo", default=False)
             if sudo:
                 if not allow_sudo:
                     raise SudoNotAllowedError("Sudo is not allowed for this entry")
                 field = "sudo_password"
-                sudo_password = secret_text(entry, "sudo_password")
+                sudo_password = secret_text(found, "sudo_password")
                 if sudo_password is not None and sudo_password == "":
                     sudo_password = None
 
-            host, port, username = self._connection_params(entry)
+            host, port, username = self._connection_params(found)
             conn, presented_key, presented_fp, had_pin = await self._connect(
-                entry, timeout=min(timeout, 30.0), require_pinned=True
+                found, timeout=min(timeout, 30.0), require_pinned=True, workers=workers
             )
             try:
+                await workers.finish(check_still_allowed, self._vault, token)
                 remote_command = command
                 input_bytes: bytes | None = None
                 if sudo:
@@ -440,6 +483,7 @@ class SshEngine:
                     else:
                         remote_command = f"sudo -n {command}"
                 try:
+                    action.sent = True
                     result = await conn.run(
                         remote_command,
                         input=input_bytes,
@@ -447,6 +491,7 @@ class SshEngine:
                         check=False,
                         timeout=timeout,
                     )
+                    action.finished = result.exit_status is not None
                 except asyncssh.TimeoutError as exc:
                     raise OperationTimeoutError("SSH command timed out") from exc
                 except asyncssh.Error as exc:
@@ -455,10 +500,7 @@ class SshEngine:
                 conn.close()
                 await conn.wait_closed()
 
-            if presented_key is not None and had_pin:
-                self.host_keys.touch_verified(entry.id, expected_host_key=presented_key)
-
-            secrets = all_secret_strings(entry)
+            secrets = all_secret_strings(found)
             if sudo_password:
                 secrets.append(sudo_password)
             stdout_raw = cast(bytes, result.stdout) or b""
@@ -471,49 +513,85 @@ class SshEngine:
             if stderr_truncated:
                 stderr += TRUNCATION_MARKER
             exit_code = result.exit_status if result.exit_status is not None else -1
-            self._activity(
-                "ssh_run",
-                "ok",
-                entry,
-                token=token,
-                source_address=source_address,
-                field=field,
-            )
-            if token is not None:
-                self._vault._get_tokens().record_use(token.id, entry_id=entry.id)
-            self._vault._get_entries().mark_used(
-                entry.id, token_id=token.id if token else None
-            )
+            with action.recording():
+                await workers.finish(save, found, presented_key, had_pin)
             return {
                 "exit_code": int(exit_code),
                 "stdout": stdout,
                 "stderr": stderr,
                 "truncated": stdout_truncated or stderr_truncated,
             }
+        except asyncio.CancelledError:
+            with action.recording_cancelled():
+                await workers.finish(
+                    self._record_run, "error", entry, token, source_address, field
+                )
+            raise
+        except ActionNotRecordedError:
+            raise
         except HubError as exc:
+            with action.recording():
+                await workers.finish(
+                    self._activity,
+                    "ssh_run",
+                    "denied"
+                    if exc.code in {"SUDO_NOT_ALLOWED", "HUB_MODE_NOT_ALLOWED"}
+                    else "error",
+                    entry,
+                    token=token,
+                    source_address=source_address,
+                    field=field,
+                )
+            raise
+        except Exception as exc:
+            logger.error("Unexpected error in ssh_run: %s", type_and_place(exc))
+            with action.recording():
+                await workers.finish(
+                    self._record_run, "error", entry, token, source_address, field
+                )
+            raise OperationFailedError("SSH command failed") from exc
+
+    def _record_run(
+        self,
+        outcome: str,
+        entry: Entry | None,
+        token: AgentToken | None,
+        source_address: str | None,
+        field: str | None,
+    ) -> None:
+        with self._vault.change():
             self._activity(
                 "ssh_run",
-                "denied" if exc.code in {"SUDO_NOT_ALLOWED", "HUB_MODE_NOT_ALLOWED"} else "error",
+                outcome,
                 entry,
                 token=token,
                 source_address=source_address,
                 field=field,
             )
-            raise
+            if entry is None:
+                return
+            if token is not None:
+                self._vault._get_tokens().record_use(token.id, entry_id=entry.id)
+            self._vault._get_entries().mark_used(
+                entry.id, token_id=token.id if token else None
+            )
 
     # ---- host-key acceptance --------------------------------------------
-    async def accept_new_host_key(self, entry_ref: str) -> dict[str, Any]:
+    @OWNER
+    def accept_new_host_key(self, entry_ref: str) -> dict[str, Any]:
         """Owner action: accept the pending changed host key for an entry."""
         entry = self._resolve_any(entry_ref, self._vault)
-        pin = self.host_keys.accept_pending(entry.id)
-        self._activity("host_key_accepted", "ok", entry)
+        with self._vault.change():
+            pin = self.host_keys.accept_pending(entry.id)
+            self._activity("host_key_accepted", "ok", entry)
         return {
             "entry": entry.name,
             "fingerprint": pin.fingerprint,
             "accepted_at": pin.accepted_at,
         }
 
-    async def host_key_status(self, entry_ref: str) -> dict[str, Any]:
+    @OWNER
+    def host_key_status(self, entry_ref: str) -> dict[str, Any]:
         entry = self._resolve_any(entry_ref, self._vault)
         pin = self.host_keys.get(entry.id)
         if pin is None:

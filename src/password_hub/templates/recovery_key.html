@@ -1,21 +1,23 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="workflow wf-auth card">
-<h1>{% if recovered %}New recovery key{% else %}Your recovery key{% endif %}</h1>
-<div class="alert alert-warning" role="alert">
-  This recovery key is shown once. Store it offline now. It is not shown again and cannot be recovered later.
+<div class="auth-wrap">
+<div class="auth-brand"><img src="/static/brand/gil-key.svg" alt="" width="59" height="29"><strong>Agent Password Hub</strong></div>
+<section class="auth-card">
+<h1>{% if recovered %}Save your new recovery key{% else %}Save your recovery key{% endif %}</h1>
+{% if recovered %}<p class="auth-line">Your new password is set. The old recovery key no longer works, and everybody is signed out.</p>{% endif %}
+<div class="alert alert-error" role="alert">
+  You see this key one time. Without it and without your password, nobody can open the hub.
 </div>
-{% if recovered %}
-<p>The vault is now locked and all sessions ended. Sign in with your new password.</p>
-{% endif %}
-<div class="wf-divider">
-  <p class="label">Recovery key</p>
-  <pre id="recovery-key-value" class="mono-value secret-box">{{ recovery_key }}</pre>
-  <button type="button" class="btn btn-secondary" data-copy-target="#recovery-key-value">Copy recovery key</button>
+<div class="secret-row auth-key">
+  <pre id="recovery-key-value" class="mono-value">{{ recovery_key }}</pre>
+  <button type="button" class="btn btn-primary" data-copy-target="#recovery-key-value"><span class="mdi mdi-content-copy" aria-hidden="true"></span>Copy</button>
 </div>
-<p class="button-row wf-divider">
-  <a class="btn btn-primary" href="/sign-in">Continue to sign in</a>
-  <a class="btn btn-secondary" href="/recover">Recover with a key</a>
-</p>
+<p class="hint">Keep it on paper or in another password manager. Never in the hub, never in a chat.</p>
+<form method="get" action="/sign-in" class="form-stack">
+  <label class="checkbox"><input type="checkbox" id="recovery-key-stored" required> I stored the recovery key outside the hub</label>
+  <button type="submit" class="btn btn-primary auth-wide">Finish and sign in</button>
+</form>
+</section>
+
 </div>
 {% endblock %}

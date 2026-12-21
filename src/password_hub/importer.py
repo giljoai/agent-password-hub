@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .entries import MAX_VALUE_BYTES, EntryStore
-from .errors import ImportError_, NotFoundError, ValidationError
+from .errors import ImportError_, NotFoundError, ValidationError, VaultDiskError
 from .models import ImportProposal, ImportResult
 from .types import get_type
 
@@ -156,9 +156,7 @@ def _proposal_for(path: Path, root: Path | None, raw_text: str) -> ImportProposa
         spec = get_type(entry_type)
         for fs in spec.fields:
             if fs.required and fs.label not in env_fields:
-                if entry_type == "api_key_or_token" and fs.label == "service":
-                    fields[fs.label] = name
-                elif entry_type == "api_key_or_token" and fs.label == "token":
+                if entry_type == "api_key_or_token" and fs.label == "token":
                     candidate = next(
                         (v for k, v in env_fields.items() if _is_secret_key(k)),
                         "",
@@ -302,31 +300,34 @@ def _binary_proposal(path: Path, root: Path | None, data: bytes) -> ImportPropos
     )
 
 
-def _read_regular_file(path: Path, root: Path | None) -> bytes | None:
+def _read_regular_file(path: Path, root: Path | None) -> bytes | str:
+    """The file's bytes, or the reason in plain words why the hub did not read it."""
     try:
         st = path.lstat()
     except OSError:
-        return None
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        return None
+        return "the hub could not read it"
+    if stat.S_ISLNK(st.st_mode):
+        return "it is a link, not a file"
+    if not stat.S_ISREG(st.st_mode):
+        return "it is not a regular file"
     if root is not None:
         try:
             path.resolve().relative_to(root.resolve())
         except ValueError:
-            return None
+            return "it is outside the import folder"
     if st.st_size > MAX_VALUE_BYTES:
-        return None
+        return "it is bigger than 1 MB"
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError:
-        return None
+        return "the hub could not read it"
     try:
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode):
-            return None
+            return "it is not a regular file"
         if fst.st_size > MAX_VALUE_BYTES:
-            return None
+            return "it is bigger than 1 MB"
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -335,18 +336,28 @@ def _read_regular_file(path: Path, root: Path | None) -> bytes | None:
                 break
             total += len(chunk)
             if total > MAX_VALUE_BYTES:
-                return None
+                return "it is bigger than 1 MB"
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
         os.close(fd)
 
 
-def scan_paths(paths: list[Path], *, root: Path | None = None) -> list[ImportProposal]:
+def scan_paths(
+    paths: list[Path],
+    *,
+    root: Path | None = None,
+    skipped: list[tuple[str, str]] | None = None,
+) -> list[ImportProposal]:
+    """Proposals for the files. Each file the hub did not read goes to ``skipped``
+    as (file name, reason), so the owner is told instead of left guessing."""
     proposals: list[ImportProposal] = []
     for path in sorted(paths):
         data = _read_regular_file(path, root)
-        if data is None:
+        if isinstance(data, str):
+            if skipped is not None:
+                shown = path.relative_to(root) if root is not None else Path(path.name)
+                skipped.append((str(shown), data))
             continue
         try:
             text = data.decode("utf-8")
@@ -359,7 +370,9 @@ def scan_paths(paths: list[Path], *, root: Path | None = None) -> list[ImportPro
     return proposals
 
 
-def scan_directory(directory: Path) -> list[ImportProposal]:
+def scan_directory(
+    directory: Path, *, skipped: list[tuple[str, str]] | None = None
+) -> list[ImportProposal]:
     dir_path = Path(directory)
     if not dir_path.is_dir():
         return []
@@ -371,7 +384,7 @@ def scan_directory(directory: Path) -> list[ImportProposal]:
         )
         for filename in sorted(filenames):
             files.append(base / filename)
-    return scan_paths(files, root=dir_path)
+    return scan_paths(files, root=dir_path, skipped=skipped)
 
 
 def _kind_for(proposal: ImportProposal, label: str) -> str:
@@ -456,8 +469,12 @@ def apply_import(
                 fields=_field_dicts(p),
                 description=p.description,
                 environment=p.environment,
+                # Like every new entry: no tool can use it until the owner says so.
+                allowed_token_ids=[],
                 state="active",
             )
+        except VaultDiskError:
+            raise
         except Exception as exc:
             raise ImportError_(f"Failed to import {p.name}: {exc}") from exc
         result.created.append(entry.name)
@@ -497,8 +514,12 @@ def apply_import(
                 fields=_field_dicts(p),
                 description=p.description,
                 environment=p.environment,
+                # Like every new entry: no tool can use it until the owner says so.
+                allowed_token_ids=[],
                 state="retired",
             )
+        except VaultDiskError:
+            raise
         except Exception as exc:
             raise ImportError_(f"Failed to import {p.name}: {exc}") from exc
         result.retired.append(entry.name)

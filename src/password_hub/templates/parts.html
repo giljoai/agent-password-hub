@@ -1,0 +1,43 @@
+{# Small shared parts. One look for the same thing on every page. #}
+
+{# A connected tool: its logo on a dark tile. The name is read out, never color alone. #}
+{% macro tool_mark(tool, large=False) %}
+<span class="tool-mark{% if tool.icon %} is-{{ tool.icon.split(".")[0] }}{% endif %}{% if large %} tool-mark-lg{% endif %}" title="{{ tool.name }}{% if tool.client %} · {{ tool.client }}{% endif %}">{% if tool.icon %}<img src="/static/brand/agents/{{ tool.icon if "." in tool.icon else tool.icon ~ ".svg" }}" alt="{{ tool.name }}{% if tool.client %}, {{ tool.client }}{% endif %}">{% else %}<span class="mdi mdi-connection" role="img" aria-label="{{ tool.name }}"></span>{% endif %}</span>
+{%- endmacro %}
+
+{# Who can use an entry. Risk scale: green is a chosen list, orange is all tools. #}
+{% macro who_pill(who, limit=4) %}
+{% if who.kind == 'all' %}<span class="pill pill-orange">All tools</span>
+{% elif who.kind == 'chosen' %}<span class="tool-marks">{% for tool in who.tools[:limit] %}{{ tool_mark(tool) }}{% endfor %}{% if who.tools|length > limit %}<span class="tool-more">+{{ who.tools|length - limit }}</span>{% endif %}</span>
+{% else %}<span class="pill pill-quiet"><span class="mdi mdi-lock-outline" aria-hidden="true"></span>No tools</span>{% endif %}
+{%- endmacro %}
+
+{# One custom field: its label, kind, value and description. #}
+{% macro custom_row(label="", kind="secret", description="") %}
+<div class="custom-row" data-move-row>
+  <label>Field name <input type="text" name="custom_label" value="{{ label }}" autocomplete="off"></label>
+  <label>Is it secret?
+    <select name="custom_kind" data-custom-kind>
+      <option value="secret" {% if kind != 'plain' %}selected{% endif %}>Yes, hide it</option>
+      <option value="plain" {% if kind == 'plain' %}selected{% endif %}>No, agents can read it</option>
+    </select>
+  </label>
+  <label>Value <textarea name="custom_value" rows="2" autocomplete="off" spellcheck="false"></textarea></label>
+  <label>What is it for? <input type="text" name="custom_desc" value="{{ description }}" autocomplete="off"></label>
+  <div class="custom-row-actions">
+    <button type="button" class="btn btn-secondary btn-sm generate-btn" data-generate-row{% if kind == 'plain' %} disabled{% endif %}>Make one</button>
+    <span class="field-order-controls">
+      <button type="button" class="btn btn-secondary btn-sm" data-move-field="up" aria-label="Move this custom field up"><span class="mdi mdi-arrow-up" aria-hidden="true"></span></button>
+      <button type="button" class="btn btn-secondary btn-sm" data-move-field="down" aria-label="Move this custom field down"><span class="mdi mdi-arrow-down" aria-hidden="true"></span></button>
+    </span>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro import_steps(now) %}
+<ol class="steps" aria-label="Step {{ now }} of 3">
+  {% for name in ['Choose files', 'Check', 'Done'] %}
+  <li class="{{ 'done' if loop.index < now else 'now' if loop.index == now else '' }}"{% if loop.index == now %} aria-current="step"{% endif %}><i>{% if loop.index < now %}<span class="mdi mdi-check" aria-hidden="true"></span><span class="visually-hidden">Done:</span>{% else %}{{ loop.index }}{% endif %}</i><span class="step-name">{{ name }}</span></li>
+  {% endfor %}
+</ol>
+{% endmacro %}

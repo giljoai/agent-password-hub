@@ -7,16 +7,64 @@ enforce the same invariants. No helper here ever returns or logs a secret value.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from .db import Database, utcnow
-from .errors import HubModeNotAllowedError, NotFoundError, ValidationError
+from .errors import (
+    ActionNotRecordedError,
+    HubModeNotAllowedError,
+    NotFoundError,
+    ValidationError,
+    logger,
+)
 from .models import AgentToken, Entry, Field
-from .tokens import entry_access_decision
-from .vault import Vault
+from .tokens import entry_access_decision, live_token
+from .vault import Vault, for_any_session
 
 REDACTED = "[redacted]"
+
+
+@dataclass
+class RemoteAction:
+    """How far one action on another host got."""
+
+    sent: bool = False
+    finished: bool = False
+
+    @contextlib.contextmanager
+    def recording(self) -> Iterator[None]:
+        """For all database work after the action may have been sent.
+
+        No failure in here may read like an invitation to try again: the caller would
+        run the action twice. Before the action is sent, errors stay what they are.
+        """
+        try:
+            with for_any_session() if self.sent else contextlib.nullcontext():
+                yield
+        except Exception as exc:
+            if not self.sent:
+                raise
+            self._log(exc)
+            raise ActionNotRecordedError(finished=self.finished) from exc
+
+    @contextlib.contextmanager
+    def recording_cancelled(self) -> Iterator[None]:
+        """For the record of an action whose caller gave up.
+
+        Nobody is there to read an error, and the cancellation has to go on.
+        """
+        try:
+            with for_any_session() if self.sent else contextlib.nullcontext():
+                yield
+        except Exception as exc:
+            self._log(exc)
+
+    @staticmethod
+    def _log(exc: Exception) -> None:
+        logger.warning("An action ran without a complete record (%s)", type(exc).__name__)
 
 
 def plain_value(entry: Entry, label: str, default: str | None = None) -> str | None:
@@ -134,21 +182,32 @@ def load_entry_for_operation(
     Owner and test-connection callers omit ``token`` and keep their behavior.
     """
     store = vault._get_entries()
-    try:
-        entry = store.get(entry_ref, reveal_secrets=False)
-    except NotFoundError:
-        entry = store.get_by_name(entry_ref, reveal_secrets=False)
-    if entry.state != "active":
-        raise NotFoundError("Entry not found")
-    if token is not None:
-        decision = entry_access_decision(token, entry)
-        if not decision.in_scope:
+    with vault._require_unlocked().use() as conn:
+        if token is not None:
+            # In the same step as the secret: after a revoke is answered, none is read.
+            token = live_token(conn, token.id)
+        try:
+            entry = store.get(entry_ref, reveal_secrets=False)
+        except NotFoundError:
+            entry = store.get_by_name(entry_ref, reveal_secrets=False)
+        if entry.state != "active":
             raise NotFoundError("Entry not found")
-        if not decision.hub:
+        if token is not None:
+            decision = entry_access_decision(token, entry)
+            if not decision.in_scope:
+                raise NotFoundError("Entry not found")
+            if not decision.hub:
+                raise HubModeNotAllowedError("Hub mode is not enabled for this entry")
+        elif "hub" not in entry.allowed_modes:
             raise HubModeNotAllowedError("Hub mode is not enabled for this entry")
-    elif "hub" not in entry.allowed_modes:
-        raise HubModeNotAllowedError("Hub mode is not enabled for this entry")
-    return store.get(entry.id, reveal_secrets=True)
+        return store.get(entry.id, reveal_secrets=True)
+
+
+def check_still_allowed(vault: Vault, token: AgentToken | None) -> None:
+    """Right before an action is sent: Lock or a revoke can come while it is prepared."""
+    with vault._require_unlocked().use() as conn:
+        if token is not None:
+            live_token(conn, token.id)
 
 
 def check_token_access(vault: Vault, token: AgentToken | None, entry: Entry) -> None:

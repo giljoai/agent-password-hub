@@ -1,6 +1,6 @@
 # Security policy
 
-GiljoAI Agent Password Hub is a self-hosted, single-owner credential service for
+Giljo Agent Password HUB is a self-hosted, single-owner credential service for
 private LANs. It is a free community utility under the MIT license. This page states what
 the hub protects, what it does not, and how to report a problem.
 
@@ -13,11 +13,48 @@ live in a separate keyring file next to the database (mode 0600). Cryptography
 comes from maintained libraries (Argon2id via `argon2-cffi`, authenticated
 encryption via `cryptography`); the hub implements no cipher of its own.
 
-**Locked by default.** Every start, restart and container start begins locked.
-Agent tool calls receive a `HUB_LOCKED` error and the website requires sign-in
-until the owner unlocks the vault. Unlocking with the opt-in key file is an
-explicit action, never automatic; a key file with the wrong permissions fails
-closed (`INSECURE_KEY_FILE`).
+**Locked by default.** Unless the owner turns on automatic opening, every
+start leaves the vault locked. Agent tool calls receive a `HUB_LOCKED` error
+until the owner signs in with the owner password.
+
+**Automatic opening is opt-in and signs nobody in.** The owner can turn on a key
+file in Settings. The hub then tries once, at process start, to open the vault
+with the file at `GPH_KEY_FILE_PATH`, so agents with a valid token can work after
+a restart. No website or API route accepts the key file. Owner access always
+needs the owner password; the recovery key can set a new one. Opening a locked
+vault, by key file or password, ends every owner session, so each restart needs a
+new sign-in. Agent tokens keep working.
+
+If the key file is missing, does not fit the vault, is a link, belongs to another
+user or has a mode other than 0600, the hub runs with a locked vault. The hub log
+and the Settings page give the reason without secret values. The hub never opens
+the vault by itself while `GPH_INSECURE_MCP` is on.
+
+The on/off setting is stored inside the encrypted vault. If the file at the
+startup path fits the vault, the hub opens the database briefly to read that
+setting, also when it is off, and then closes it again. A pending schema
+migration can run in this step, before the owner signs in. Make and verify a
+backup before you start a newer version.
+
+The vault names each key-file path before a key file is written there, and until the
+file is gone. If the process stops in between, Settings shows every path where a key
+file can still be, and the next save finishes the change. A hard stop during the write can
+also leave a temporary copy of the key in the key-file folder. Its name starts with
+`.tmp-`. The hub removes it when the vault opens again or when you save the startup
+settings. The hub writes a key file
+only to a free path or over an empty file or an old key file. It refuses links,
+folders, pipes, sockets and devices.
+
+**Recovery always shows the new recovery key.** Saving the new keys is the last step
+that can fail. After it, the hub locks the vault and shows the new key, also when the
+activity record cannot be written. The hub log then says that the record is missing.
+Before it, a failure changes nothing and the old recovery key still works.
+
+**Changes and their records belong together.** The hub saves a change to an entry,
+token or permission in one transaction with its activity record. If the hub answers
+"try again", that change was not saved. Two changes live outside the database: a new password
+and new recovery keys. If only their record fails, the change counts and the hub log
+says that the record is missing.
 
 **Agents get metadata and permitted operations, never values.** The MCP server
 exposes nine tools in two groups. Five discovery-and-use tools — `search`,
@@ -36,7 +73,12 @@ hash. A token's entry scope decides which entries it can reach, each entry's
 `allowed_token_ids` narrows that further, and the four entry-maintenance
 permissions (create entry, edit metadata, rotate secret, request retirement)
 are off by default and granted per token. Revoking a token rejects it on the
-next request. The website shows every token's effective access as the hub
+next request. The owner can also let a token end by itself after 30 or 90 days; the
+default is never. From that moment the hub refuses the token everywhere, with its
+links, deposits and retirement requests. Only an API call or SSH command that already
+started may finish. The owner can extend an ended token without a new value, but a
+revoked token never comes back. The end depends on the clock of the machine that runs
+the hub: if that clock is set back, an ended token works again until the same moment. The website shows every token's effective access as the hub
 resolves it.
 
 **One-time fetch links.** `use_secret` returns a command containing a
@@ -44,7 +86,7 @@ short-lived link. The link is single-use, defaults to 60 seconds (owner
 configurable 15 to 300), is bound to the field, the requesting token and the
 MCP request source address, and returns the bare value once as `text/plain`
 with `Cache-Control: no-store`. Reuse, expiry, a wrong source address or a
-revoked token all return HTTP 410 with no detail, and each refusal is recorded
+revoked or ended token all return HTTP 410 with no detail, and each refusal is recorded
 in the activity log without the value.
 
 **Write-only deposits for secret changes.** When a granted agent creates an
@@ -90,9 +132,22 @@ encrypted file with no plaintext secrets, no TLS material and no key file;
 restore stages and verifies before swapping. A wrong key or corrupt file leaves
 existing data untouched. A restore journal lets startup recover a complete
 database/keyring pair after process interruption, including interruption during
-rollback. The vault remains locked. Restore requires exclusive access to the
+rollback. The vault remains locked. If the journal or a recovery file is damaged,
+the hub runs with a locked vault. It refuses to open, create, recover or restore a
+vault at that path, and it keeps every file. The log, the sign-in page and the API
+say that a restore did not finish. Setup also never overwrites the key data of an
+earlier vault whose database is missing. Restore requires exclusive access to the
 vault files; stop the service before an offline restore. These process-crash
 checks are not a physical power-loss test.
+
+**Automatic backups hold no key.** If the owner mounts a backup folder, the hub saves the
+same encrypted file there each night. It never writes the key file, the recovery key or a
+password to that folder. It refuses a folder that is, contains or lies inside the folder
+of the vault data or of the key file, also behind a link or a second mount, and it refuses
+a key-file path in the backup folder. Files get mode 0600 where the file system allows it;
+if not, Settings says so. A marker file with a random id stops the hub from writing to a
+wrong folder when a network share is disconnected. The id is not a secret. The marker does
+not protect against somebody who can change the folder.
 
 **Container hardening.** The image runs as non-root uid/gid 10001. The shipped
 Compose files set a read-only root filesystem, drop all Linux capabilities and
@@ -106,8 +161,8 @@ These limits are part of the design, not gaps to be fixed in a later version.
 - The hub prevents **accidental disclosure** of credentials in chats,
   transcripts and logs. It does **not** protect against a malicious agent with
   shell access on a workstation or a compromised endpoint. Possessing the
-  encrypted data volume alone does not unlock the vault; the owner password,
-  recovery key or enabled key file can restore access. An agent that can run
+  encrypted data volume alone does not open the vault. Together with the owner
+  password, the recovery key or the key file, it does. An agent that can run
   arbitrary commands on the hub host or a workstation can bypass controls
   that rely on that host.
 - A one-time fetch link is itself a short-lived credential. Expiry does not
@@ -115,11 +170,22 @@ These limits are part of the design, not gaps to be fixed in a later version.
   link receives the real secret.
 - If the owner password and the recovery key are both lost, the data cannot be
   recovered. There is no escrow, no reset channel and no vendor recovery.
-- With opt-in key-file sign-in enabled, anyone who can reach the hub can sign
-  in without the owner password and access vault secrets. They do not need
-  the key file themselves. Use this convenience mode only when everyone with
-  network access to the hub is trusted as the owner. Possession of both the key
-  file and vault data also allows offline access.
+- Anyone who gets both the key file and the vault data can open the vault
+  without the owner password. Keep the key file away from the vault data and the
+  backups. A new owner password or recovery key does not change the database key,
+  so an old copy of the key file still fits. Turning automatic opening off
+  deletes the key file at the saved path, not copies that you made.
+- A backup opens with the owner password or recovery key that was valid when it was made.
+  A new password or recovery key does not change the database key. Somebody who has an old
+  password or recovery key and one backup file from that time can get the database key from
+  it, and that key opens every newer backup too. Deleting the old files helps only if
+  nobody copied one. If somebody else may have both, change the stored credentials
+  themselves at their services.
+- The hub does not read old backup files again. Test a restore from time to time, in a
+  separate hub without a backup folder.
+- While the key file is on, a restart opens the vault for agents again, even
+  after the owner used **Lock**. To keep the vault closed after a restart, turn
+  automatic opening off and save first.
 - Plain fields and descriptions are readable by every agent token that has
   access to the entry. Move anything sensitive into a secret field.
 - `GPH_INSECURE_MCP` is a developer-only mode that removes MCP bearer
@@ -165,7 +231,7 @@ offline upgrade and rollback procedure.
 - [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md) — agent-assisted install with owner
   gates and the private-TTY bootstrap procedure.
 - [docs/quickstart.md](docs/quickstart.md) — full install, CA trust per OS,
-  locked vs key-file start, backup and recovery.
+  locked start and automatic opening, backup and recovery.
 - [docs/architecture.md](docs/architecture.md) — components, trust boundaries
   and observed compatibility, including the zero-outbound and canary checks.
 - `scripts/acceptance_smoke.py` — the synthetic canary and zero-outbound

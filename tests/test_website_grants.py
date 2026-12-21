@@ -123,11 +123,12 @@ def _new_page(browser: Browser, *, viewport: Any = None) -> tuple[Any, Page]:
 def _setup_and_sign_in(page: Page, base: str, password: str = PASSWORD) -> str:
     page.goto(base + "/setup")
     page.fill("#password", password)
-    page.check("input[name='confirm_recovery_key_stored']")
+    page.fill("#password_again", password)
     page.click("button[type='submit']")
     recovery_key = page.locator("#recovery-key-value").inner_text().strip()
     assert recovery_key
-    page.click("text=Continue to sign in")
+    page.check("#recovery-key-stored")
+    page.click("text=Finish and sign in")
     page.fill("#password", password)
     page.click("button[type='submit']")
     page.wait_for_url("**/entries")
@@ -140,11 +141,7 @@ def _create_api_entry(page: Page, base: str, name: str, secret: str = CANARY) ->
     page.select_option("#entry_type", "api_key_or_token")
     # Entries created by this helper historically allowed all agent tokens;
     # opt in explicitly now that the form defaults to selected-only empty.
-    access_section = page.locator("#disc-entry-access")
-    if access_section.get_attribute("open") is None:
-        access_section.locator("summary").click()
-    page.check("input[name='token_scope'][value='all_active']")
-    page.fill("[name='field__api_key_or_token__service']", "Synthetic API")
+    page.check("input[name='who'][value='all']")
     page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
     page.fill("[name='field__api_key_or_token__token']", secret)
     page.fill("#name", name)
@@ -187,27 +184,26 @@ def _create_token_via_ui(
 
 
 def _grant_button(page: Page, base: str, token_id: str, scope: str) -> Any:
-    page.goto(base + "/tokens")
-    page.click(f'[data-drawer="manage-{token_id}"]')
-    form = page.locator(f"#manage-{token_id}").locator(
+    page.goto(f"{base}/tokens/{token_id}?change=grants")
+    form = page.locator("#grants").locator(
         f"form[data-grant-form]:has(input[name='scope'][value='{scope}'])"
     )
     return form.locator("button[type='submit']")
 
 
 def _toggle_grant(page: Page, base: str, token_id: str, scope: str) -> None:
-    """Click the per-token permission button for ``scope`` on the tokens page."""
+    """Click the permission switch for ``scope`` on the page of one connected tool."""
     button = _grant_button(page, base, token_id, scope)
     expect(button).to_be_visible()
     button.click()
-    page.wait_for_url(re.compile(r"/tokens\?notice="))
-    expect(page.locator(f"#manage-{token_id}")).to_be_visible()
+    page.wait_for_url(re.compile(rf"/tokens/{token_id}\?notice="))
+    expect(page.locator("#grants form[data-grant-form]").first).to_be_visible()
 
 
 def _grant_state(page: Page, base: str, token_id: str, scope: str) -> str:
     button = _grant_button(page, base, token_id, scope)
     expect(button).to_be_visible()
-    return str(button.get_attribute("aria-pressed"))
+    return str(button.get_attribute("aria-checked"))
 
 
 def _csrf_from_page(page: Page) -> str:
@@ -248,7 +244,7 @@ class _McpAgent:
                 {
                     "entry_type": "api_key_or_token",
                     "metadata": {"name": name, "description": "created by agent"},
-                    "fields": ["service", "base_url", "token"],
+                    "fields": ["base_url", "token"],
                 },
             )
             if result.is_error:
@@ -442,8 +438,8 @@ def test_owner_grants_on_new_and_existing_tokens(
         # 6) Permissions for a revoked token are shown read-only and cannot be toggled.
         page.goto(base + "/tokens")
         page.on("dialog", lambda dialog: dialog.accept())
-        page.click(f'[data-drawer="manage-{plain_id}"]')
-        page.click('button[aria-label="Revoke plain-agent"]')
+        page.goto(f"{base}/tokens/{plain_id}")
+        page.click('button[aria-label="Stop plain-agent"]')
         page.wait_for_url("**/tokens?notice=revoked*")
         expect(page.locator("body")).to_contain_text("Action completed")
         forbidden = page.request.post(
@@ -455,13 +451,16 @@ def test_owner_grants_on_new_and_existing_tokens(
         revoked_token = app.state.hub.vault.get_token(plain_id)
         assert revoked_token.revoked_at is not None
         page.click("[data-status=revoked]")
-        page.click(f'[data-drawer="manage-{plain_id}"]')
-        expect(page.locator(f"#manage-{plain_id}")).to_be_visible()
-        assert page.locator(f"#manage-{plain_id} form").count() == 0
+        page.click(f"tr[data-token-id='{plain_id}'] a.tool-link")
+        expect(page.locator("#grants")).to_be_visible()
+        assert page.locator("#main form").count() == 0
+        page.goto(base + "/tokens")
+        page.click("[data-status=revoked]")
         revoked_row_count = page.locator(
             "xpath=//tr[@data-token-id]"
         ).filter(has_text="plain-agent").count()
         assert revoked_row_count == 1
+        page.goto(f"{base}/tokens/{token_id}?change=grants")
         assert page.locator("form[data-grant-form]").count() == 4  # only grant-agent
 
         # 7) CSRF: a grant POST without the session CSRF token is refused and changes
@@ -485,12 +484,12 @@ def test_owner_grants_on_new_and_existing_tokens(
         # 8) Confirmation notice names the permission that changed.
         button = _grant_button(page, base, token_id, "create_entry")
         button.click()
-        page.wait_for_url(re.compile(r"/tokens\?notice=granted_create_entry"))
+        page.wait_for_url(re.compile(r"/tokens/[^?]+\?notice=granted_create_entry"))
         expect(page.locator(".notice")).to_contain_text("granted create entry")
         assert app.state.hub.vault.authenticate_token(raw).grants["create_entry"] is True
         button = _grant_button(page, base, token_id, "create_entry")
         button.click()
-        page.wait_for_url(re.compile(r"/tokens\?notice=revoked_create_entry"))
+        page.wait_for_url(re.compile(r"/tokens/[^?]+\?notice=revoked_create_entry"))
         expect(page.locator(".notice")).to_contain_text("revoked create entry")
         assert app.state.hub.vault.authenticate_token(raw).grants["create_entry"] is False
 
@@ -549,8 +548,13 @@ def test_retirement_queue_approve_reject_and_stale_conflict(
         expect(card_a).to_contain_text(AUTH_IP)
         counts_text = page.locator("nav.wf-links").inner_text()
         assert "Pending (2)" in counts_text
-        # The queue is reachable from the main navigation.
-        expect(page.locator("nav.nav a[href='/retirement-requests']")).to_be_visible()
+        # A waiting request shows on every page, in the status line. Settings always links it.
+        expect(page.locator(".statusline a[href='/retirement-requests']")).to_contain_text(
+            "2 retirement requests wait"
+        )
+        page.goto(base + "/settings")
+        expect(page.locator(".topics a[href='/retirement-requests']")).to_be_visible()
+        page.goto(base + "/retirement-requests")
 
         # Approving without the CSRF token is refused and changes nothing.
         no_csrf = page.request.post(
@@ -781,7 +785,7 @@ def test_real_mcp_lifecycle_with_owner_grants_and_revocation(
         assert raw not in html
         assert CANARY not in page.url
         # Redacted outcome highlight is present for denied / revoked rows.
-        assert page.locator("tr.row-denied").count() >= 1
+        assert page.locator("tr.tone-red").count() >= 1
     finally:
         context.close()
 
@@ -831,12 +835,13 @@ def test_new_pages_accessible_and_responsive(
         expect(page.locator("article.request-card").first).to_contain_text("Responsive Entry")
         # The tokens page permission toggles are reachable and labelled for AT.
         page.goto(base + "/tokens")
-        page.click(".token-list [data-drawer]")
+        page.click(".token-list a.tool-link")
+        page.click("#grants a:has-text('Change')")
         toggle = page.locator("form[data-grant-form] button[type='submit']").first
         expect(toggle).to_be_visible()
         label = toggle.get_attribute("aria-label")
-        assert label and ("Grant " in label or "Revoke " in label)
-        pressed = toggle.get_attribute("aria-pressed")
+        assert label and " for " in label and toggle.get_attribute("role") == "switch"
+        pressed = toggle.get_attribute("aria-checked")
         assert pressed in {"true", "false"}
         assert CANARY not in page.content()
     finally:

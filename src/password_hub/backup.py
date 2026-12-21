@@ -4,24 +4,28 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
 import math
 import os
+import re
 import stat
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import crypto
-from .db import SCHEMA_VERSION, Database, connect_encrypted, run_migrations
-from .errors import AuthError, BackupError, RecoveryError
+from .db import SCHEMA_VERSION, Database, connect_encrypted, disk_error, run_migrations
+from .errors import AuthError, BackupError, RecoveryError, RestoreUnfinishedError, logger
 from .keyring import Keyring, keyring_path
 
 FORMAT = "gph-backup"
+AUTOMATIC_BACKUP_KEY = "automatic_backup"  # one row in meta, see backup_job.py
 FORMAT_VERSION = 1
 BACKUP_AAD = b"password-hub-backup-v1"
 TABLE_ORDER = [
@@ -88,6 +92,7 @@ TABLE_COLUMNS: dict[str, set[str]] = {
         "last_used_at",
         "last_used_entry",
         "client_name",
+        "expires_at",
     },
     "activity": {
         "id",
@@ -182,8 +187,15 @@ TABLE_COLUMNS: dict[str, set[str]] = {
         "invalidated_at",
     },
 }
+# Columns that came after their table: since which schema version, and the value that a
+# migration gives to older rows. An older backup does not have them.
+LATER_COLUMNS: dict[str, dict[str, tuple[int, Any]]] = {
+    "settings": {"show_owner_only_metadata": (6, 0)},
+    "agent_tokens": {"client_name": (7, None), "expires_at": (8, None)},
+}
 _BYTES_MARKER = "__gph_bytes_b64__"
 _RESTORE_LOCK = threading.RLock()
+FOLDER_LOCK_SECONDS = 5.0  # a restore waits this long for another process
 
 
 def _encode_cell(value: Any) -> Any:
@@ -238,11 +250,11 @@ def _decode_tables(tables: Any, schema_version: int) -> dict[str, list[dict[str,
             )
         if not isinstance(rows, list):
             raise BackupError("Backup table rows are corrupt", code="BACKUP_CORRUPT")
-        allowed = TABLE_COLUMNS[table]
-        if table == "settings" and schema_version < 6:
-            allowed = allowed - {"show_owner_only_metadata"}
-        if table == "agent_tokens" and schema_version < 7:
-            allowed = allowed - {"client_name"}
+        allowed = TABLE_COLUMNS[table] - {
+            column
+            for column, (since, _) in LATER_COLUMNS.get(table, {}).items()
+            if since > schema_version
+        }
         out_rows: list[dict[str, Any]] = []
         for row in rows:
             if not isinstance(row, dict) or not row:
@@ -376,8 +388,9 @@ def _unwrap_db_key(
 def _authenticate_backup(
     data: bytes,
     *,
-    password: str | None,
-    recovery_key: str | None,
+    password: str | None = None,
+    recovery_key: str | None = None,
+    db_key: bytes | None = None,
 ) -> tuple[dict[str, Any], Keyring, bytes, int, dict[str, list[dict[str, Any]]], bool]:
     doc = read_backup_header(data)
     envelopes = doc["envelopes"]
@@ -386,7 +399,8 @@ def _authenticate_backup(
         keyring = Keyring.from_envelopes(Path("backup.keyring.json"), envelopes)
     except Exception as exc:
         raise BackupError("Backup key envelopes are corrupt", code="BACKUP_CORRUPT") from exc
-    db_key = _unwrap_db_key(keyring, password=password, recovery_key=recovery_key)
+    if db_key is None:
+        db_key = _unwrap_db_key(keyring, password=password, recovery_key=recovery_key)
     try:
         ciphertext = base64.b64decode(doc["payload"].encode("ascii"), validate=True)
         plaintext = crypto.decrypt(db_key, ciphertext, BACKUP_AAD)
@@ -414,6 +428,11 @@ def _authenticate_backup(
         raise BackupError("Backup was written by a newer schema version")
     tables = _decode_tables(payload.get("tables"), payload_schema)
     return doc, keyring, db_key, payload_schema, tables, outer_authenticated
+
+
+def check_backup(data: bytes, db_key: bytes) -> None:
+    """Refuse a backup that does not open completely with the key of this vault."""
+    _authenticate_backup(data, db_key=db_key)
 
 
 def _restore_timestamp() -> str:
@@ -490,8 +509,10 @@ def _expected_staged_tables(
     }
     expected["owner_sessions"] = []
     expected["fetch_links"] = []
-    for row in expected["agent_tokens"]:
-        row.setdefault("client_name", None)
+    for table, columns in LATER_COLUMNS.items():
+        for row in expected[table]:
+            for column, (_, value) in columns.items():
+                row.setdefault(column, value)
     for row in expected["mcp_deposits"]:
         if row["consumed_at"] is None:
             row["consumed_at"] = restore_timestamp
@@ -665,6 +686,7 @@ class PreparedRestore:
     kr_path: Path
     temp_db: Path
     kr_tmp: Path
+    folder_lock: int | None = None
 
 
 def verify_backup(
@@ -695,6 +717,12 @@ def verify_backup(
     }
 
 
+def _disk_reason(exc: Exception) -> str:
+    """The end of a message, if the disk is the reason. A full one looks like a bad backup."""
+    disk = disk_error(exc) or disk_error(exc.__cause__)
+    return f". {disk.warning}" if disk else ""
+
+
 def prepare_restore(
     data: bytes,
     target_db_path: Path | str,
@@ -707,23 +735,37 @@ def prepare_restore(
     _doc, keyring, db_key, _schema_version, tables, _outer = _authenticate_backup(
         data, password=password, recovery_key=recovery_key
     )
+    # A restored vault must not act as the hub that the backup came from in the backup
+    # folder of that hub, and it cannot know if the folder here is the right one.
+    tables["meta"] = [row for row in tables["meta"] if row["key"] != AUTOMATIC_BACKUP_KEY]
+    tables["meta"].append({"key": AUTOMATIC_BACKUP_KEY, "value": '{"restored": true}'})
     temp_db: Path | None = None
     kr_tmp: Path | None = None
+    folder_lock: int | None = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            folder_lock = _lock_folder(target.parent, fcntl.LOCK_SH, FOLDER_LOCK_SECONDS)
+        except BlockingIOError as exc:
+            raise BackupError(
+                "Another process works on the folder of the vault, so the restore did not "
+                "begin. Nothing was changed. Try again later.",
+                code="BACKUP_FAILED",
+            ) from exc
         fd, name = tempfile.mkstemp(prefix=".restore-", suffix=".db", dir=str(target.parent))
         os.close(fd)
         temp_db = Path(name)
         temp_db.unlink()
         _stage_database(temp_db, db_key, tables)
         kr_tmp = _write_temp_json(target.parent, keyring.to_dict(), 0o600)
-    except BackupError:
-        _discard_prepared_paths(temp_db, kr_tmp)
-        raise
     except Exception as exc:
         _discard_prepared_paths(temp_db, kr_tmp)
+        _unlock_folder(folder_lock)
+        reason = _disk_reason(exc)
+        if isinstance(exc, BackupError) and not reason:
+            raise
         raise BackupError(
-            "Restore could not be prepared; existing data was left untouched",
+            f"Restore could not be prepared; existing data was left untouched{reason}",
             code="BACKUP_FAILED",
         ) from exc
     return PreparedRestore(
@@ -731,7 +773,74 @@ def prepare_restore(
         kr_path=keyring_path(target),
         temp_db=temp_db,
         kr_tmp=kr_tmp,
+        folder_lock=folder_lock,
     )
+
+
+def _lock_folder(folder: Path, kind: int, wait_seconds: float = 0) -> int | None:
+    """Lock the folder itself, also against other processes and containers. The lock ends
+    with the process and needs no file. None if the file system cannot lock. If another
+    lock is in the way for longer than ``wait_seconds``, BlockingIOError."""
+    fd = os.open(folder, os.O_RDONLY)
+    until = time.monotonic() + wait_seconds
+    while True:
+        try:
+            fcntl.flock(fd, kind | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= until:
+                os.close(fd)
+                raise
+            time.sleep(0.05)
+        except OSError:
+            os.close(fd)
+            return None
+
+
+def _unlock_folder(folder_lock: int | None) -> None:
+    if folder_lock is not None:
+        os.close(folder_lock)
+
+
+# Every name that a restore makes beside the vault, with the eight characters of mkstemp.
+_RESTORE_FILE = re.compile(
+    r"\.restore-(?:[a-z0-9_]{8}\.(?:json|db(?:-journal|-wal|-shm)?)|backup-[a-z0-9_]{8}\.bak)"
+)
+
+
+def delete_old_restore_files(target: Path) -> None:
+    """At process start: delete what a restore left behind when it was stopped.
+
+    Only beside a complete vault, and only if no restore needs the files: no restore
+    record is in the folder, also not one of another vault, and no process holds the lock
+    of a running restore. If the lock cannot be taken for any reason, everything stays.
+    """
+    deleted = 0
+    try:
+        if not (target.is_file() and keyring_path(target).is_file()):
+            return
+        try:
+            folder_lock = _lock_folder(target.parent, fcntl.LOCK_EX)
+        except BlockingIOError:
+            return  # a restore is running
+        if folder_lock is None:
+            return
+        try:
+            with os.scandir(target.parent) as found:
+                items = list(found)
+            if any(item.name.endswith(".restore.json") for item in items):
+                return
+            for item in items:
+                if _RESTORE_FILE.fullmatch(item.name) and item.is_file(follow_symlinks=False):
+                    os.unlink(item.path)
+                    deleted += 1
+        finally:
+            _unlock_folder(folder_lock)
+    except OSError as exc:
+        logger.warning("Old files of a stopped restore could not be deleted (%s)",
+                       type(exc).__name__)
+    if deleted:
+        logger.info("Deleted %d old files of a stopped restore.", deleted)
 
 
 def _discard_prepared_paths(temp_db: Path | None, kr_tmp: Path | None) -> None:
@@ -742,6 +851,9 @@ def _discard_prepared_paths(temp_db: Path | None, kr_tmp: Path | None) -> None:
 
 
 def discard_restore(prepared: PreparedRestore) -> None:
+    """End a restore, also one that succeeded. Until then its files are locked."""
+    _unlock_folder(prepared.folder_lock)
+    prepared.folder_lock = None
     if _restore_journal(prepared.target).exists():
         # Pending create recovery needs the staged inode to identify its links.
         return
@@ -781,6 +893,19 @@ def _sync_restore_dir(directory: Path) -> None:
 
 def _restore_journal(target: Path) -> Path:
     return Path(str(target) + ".restore.json")
+
+
+def restore_pending(target: Path | str) -> bool:
+    """True if a restore record is beside the vault. Changes nothing.
+
+    The record also exists for a moment during a normal restore. That one holds the
+    lock, so this waits for it and looks again.
+    """
+    journal = _restore_journal(Path(target))
+    if not os.path.lexists(journal):
+        return False
+    with _RESTORE_LOCK:
+        return os.path.lexists(journal)
 
 
 def _save_restore_journal(target: Path, doc: dict[str, Any], *, create: bool = False) -> None:
@@ -871,12 +996,7 @@ def _recover_interrupted_restore(target: Path) -> None:
         journal.unlink()
         _sync_restore_dir(target.parent)
     except Exception as exc:
-        raise BackupError(
-            "Restore recovery did not complete; recovery snapshots were retained "
-            "beside the target file. Stop the hub before retrying.",
-            code="BACKUP_FAILED",
-            details={"rollback_complete": False, "snapshots_retained": True},
-        ) from exc
+        raise RestoreUnfinishedError() from exc
 
 
 def recover_interrupted_restore(target: Path | str) -> None:
@@ -912,7 +1032,8 @@ def _commit_restore(prepared: PreparedRestore, *, allow_replace: bool) -> Path:
     except Exception as exc:
         _cleanup_paths(list(snapshots.values()))
         raise BackupError(
-            "Restore failed before replacement; existing data was left untouched",
+            "Restore failed before replacement; existing data was left untouched"
+            + _disk_reason(exc),
             code="BACKUP_FAILED",
         ) from exc
 
@@ -938,7 +1059,8 @@ def _commit_restore(prepared: PreparedRestore, *, allow_replace: bool) -> Path:
         if not _restore_journal(target).exists():
             _cleanup_paths(list(snapshots.values()))
         raise BackupError(
-            "Restore failed before replacement; existing data was left untouched",
+            "Restore failed before replacement; existing data was left untouched"
+            + _disk_reason(exc),
             code="BACKUP_FAILED",
         ) from exc
 
@@ -1007,6 +1129,7 @@ def restore_backup(
     allow_replace=False the installation is a no-clobber create that refuses and
     preserves any target/keyring pair that appeared meanwhile.
     """
+    recover_interrupted_restore(target_db_path)
     prepared = prepare_restore(
         data,
         target_db_path,

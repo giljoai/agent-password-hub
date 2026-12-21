@@ -113,16 +113,17 @@
     if (!target) return;
     var text = target.textContent || "";
     if (!text) return;
-    function done() {
-      var old = btn.textContent;
-      btn.textContent = "Copied";
-      window.setTimeout(function () { btn.textContent = old; }, 1200);
+    function tell(words) {
+      // Keep the button's own icon and words, also after two quick clicks.
+      if (!btn.copyParts) btn.copyParts = Array.prototype.slice.call(btn.childNodes);
+      btn.textContent = words;
+      window.clearTimeout(btn.copyTimer);
+      btn.copyTimer = window.setTimeout(function () {
+        btn.replaceChildren.apply(btn, btn.copyParts);
+      }, 1200);
     }
-    function failed() {
-      var old = btn.textContent;
-      btn.textContent = "Copy failed";
-      window.setTimeout(function () { btn.textContent = old; }, 1200);
-    }
+    function done() { tell("Copied"); }
+    function failed() { tell("Copy failed"); }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function () {
         if (fallbackCopy(text)) done(); else failed();
@@ -147,6 +148,87 @@
     area.remove();
     return ok;
   }
+
+  // ---- Settings and Help: one topic at a time, chosen by the address ----
+  // The address can name a topic (#backup) or anything inside one (#automatic-backup).
+  function topicSwitcher(root) {
+    var panes = Array.prototype.slice.call(root.querySelectorAll(".topic-pane"));
+    if (!panes.length) return;
+    var wide = window.matchMedia("(min-width: 761px)");
+    function key(pane) { return pane ? (pane.getAttribute("data-topic") || pane.id) : ""; }
+    function showTopic() {
+      var id = "";
+      try { id = decodeURIComponent((location.hash || "").slice(1)); } catch (err) { id = ""; }
+      var target = id ? document.getElementById(id) : null;
+      var pane = target && root.contains(target) ? target.closest(".topic-pane") : null;
+      // On a wide screen the first topic shows at once. On a phone the list shows first.
+      if (!pane && wide.matches) pane = panes[0];
+      root.classList.add("is-split");
+      root.classList.toggle("has-topic", !!pane);
+      panes.forEach(function (p) { p.hidden = p !== pane; });
+      root.querySelectorAll("[data-topic-link]").forEach(function (link) {
+        if (pane && link.getAttribute("data-topic-link") === key(pane)) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+      });
+      if (target && pane && target !== pane && pane.querySelector("h2") !== target) {
+        if (typeof openDisclosureFor === "function") openDisclosureFor(target);
+        target.scrollIntoView();
+      }
+    }
+    window.addEventListener("hashchange", showTopic);
+    wide.addEventListener("change", showTopic);
+    root.querySelectorAll(".pane-back").forEach(function (link) {
+      link.addEventListener("click", function (event) {
+        event.preventDefault();
+        history.pushState(null, "", location.pathname + location.search);
+        showTopic();
+      });
+    });
+    showTopic();
+  }
+  document.querySelectorAll("[data-settings], [data-topics]").forEach(topicSwitcher);
+
+  // ---- Help search: keeps the topics that hold every word typed ----------
+  var helpSearch = document.getElementById("help-search");
+  var helpRoot = document.querySelector("[data-topics]");
+  if (helpSearch && helpRoot) {
+    helpSearch.hidden = false;
+    var texts = {};
+    helpRoot.querySelectorAll(".topic-pane").forEach(function (pane) {
+      texts[pane.getAttribute("data-topic") || pane.id] = (pane.textContent || "").toLowerCase();
+    });
+    helpSearch.addEventListener("input", function () {
+      var words = helpSearch.value.toLowerCase().split(/\s+/).filter(Boolean);
+      var shown = 0;
+      helpRoot.querySelectorAll("[data-topic-link]").forEach(function (link) {
+        var text = texts[link.getAttribute("data-topic-link")] || "";
+        var hit = words.every(function (w) { return text.indexOf(w) !== -1; });
+        link.hidden = !hit;
+        if (hit) shown += 1;
+      });
+      helpRoot.querySelector(".help-none").hidden = shown > 0;
+    });
+  }
+
+  // ---- inspect a prompt before it is copied ------------------------------
+  var inspectDialog = document.getElementById("inspect-dialog");
+  document.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-inspect]");
+    if (btn && inspectDialog) {
+      var source = document.querySelector(btn.getAttribute("data-inspect"));
+      if (!source) return;
+      document.getElementById("inspect-text").textContent = source.textContent;
+      inspectDialog.querySelector("[data-inspect-name]").textContent =
+        btn.getAttribute("data-inspect-title");
+      inspectDialog.showModal();
+      document.getElementById("inspect-text").scrollTop = 0;
+      return;
+    }
+    // Close with the button, or with a click beside the popup. Escape works by itself.
+    if (event.target.closest("[data-inspect-close]") || event.target === inspectDialog) {
+      inspectDialog.close();
+    }
+  });
 
   // ---- harness setup prompts --------------------------------------------
   var harnessSelect = document.getElementById("harness-select");
@@ -250,6 +332,12 @@
         token_ids: checkedValues("allowed_token_ids"),
         modes: checkedValues("modes")
       };
+      // The Add entry page asks one question: no tools, all tools or chosen tools.
+      var who = form.querySelector("input[name='who']:checked");
+      if (who) {
+        payload.token_scope = who.value === "all" ? "all_active" : "selected_only";
+        if (who.value === "none") payload.modes = ["owner_only"];
+      }
       var typeSelect = document.getElementById("entry_type");
       if (typeSelect && typeSelect.tagName === "SELECT") {
         payload.entry_type = typeSelect.value;
@@ -281,7 +369,7 @@
     form.addEventListener("change", function (event) {
       if (!event.target.matches(
         "[data-scope-radio], [name='entry_limit'], [name='allowed_token_ids'], "
-        + "[name='modes'], [name='grants'], #entry_type"
+        + "[name='modes'], [name='grants'], [name='who'], #entry_type"
       )) return;
       generation += 1;
       target.hidden = true;
@@ -337,7 +425,6 @@
     "disc-ssh-templates",
     "disc-ssh-settings",
     "disc-ssh-run",
-    "disc-api-advanced",
     "disc-api-call",
     "disc-settings-limits",
     "disc-settings-startup",
@@ -402,6 +489,9 @@
   // Open every disclosure around an element, not only the nearest one, so a
   // nested section becomes visible even when its parents are closed.
   function openDisclosureFor(element) {
+    // A Settings topic that is not in view comes back, so an answer is never hidden.
+    var pane = element && element.closest ? element.closest(".topic-pane") : null;
+    if (pane && pane.hidden && pane.id) location.hash = pane.id;
     var section = element && element.closest ? element.closest("[data-disclosure]") : null;
     while (section) {
       if (!section.open) section.open = true;
@@ -434,7 +524,7 @@
     expandAllButton.textContent = allOpen ? "Collapse all" : "Expand all";
   }
 
-  if (disclosureSections.length && expandAllButton) {
+  if (disclosureSections.length) {
     var savedDisclosureState = readDisclosureState();
     disclosureSections.forEach(function (section) {
       if (
@@ -451,7 +541,7 @@
     });
     // Shared Expand all lives outside the individual summaries and stays
     // unavailable until its handler is bound and the sections are synced.
-    expandAllButton.addEventListener("click", function () {
+    if (expandAllButton) expandAllButton.addEventListener("click", function () {
       var sections = visibleDisclosureSections();
       var anyClosed = sections.some(function (section) {
         return !section.open;
@@ -472,7 +562,7 @@
       });
     });
     updateExpandAll();
-    disclosureToolbar.hidden = false;
+    if (disclosureToolbar) disclosureToolbar.hidden = false;
     // A constraint validation failure inside a closed section opens it and
     // moves focus to the invalid control.
     document.addEventListener("invalid", function (event) {
@@ -507,20 +597,29 @@
       revealHashTarget(window.location.hash);
     });
     if (window.location.hash) revealHashTarget(window.location.hash);
-    // Keep focused controls clear of the sticky action bar.
-    document.addEventListener("focusin", function (event) {
-      var el = event.target;
-      var form = el && el.closest ? el.closest("form") : null;
-      if (!form) return;
-      var bar = form.querySelector(".sticky-actions");
-      if (!bar || bar.contains(el)) return;
-      var rect = el.getBoundingClientRect();
-      var barRect = bar.getBoundingClientRect();
-      if (rect.bottom > barRect.top && rect.top < barRect.bottom) {
-        window.scrollBy(0, rect.bottom - barRect.top + 8);
-      }
-    });
   }
+
+  // Keep focused controls clear of the sticky action bar, on every page.
+  document.addEventListener("focusin", function (event) {
+    var el = event.target;
+    var form = el && el.closest ? el.closest("form") : null;
+    if (!form) return;
+    var bar = form.querySelector(".sticky-actions");
+    if (!bar || bar.contains(el)) return;
+    var rect = el.getBoundingClientRect();
+    var barRect = bar.getBoundingClientRect();
+    if (rect.bottom > barRect.top && rect.top < barRect.bottom) {
+      window.scrollBy(0, rect.bottom - barRect.top + 8);
+    }
+  });
+
+  // ---- a filter or page-size choice applies at once -----------------------
+  document.querySelectorAll("input[data-autosubmit-check]").forEach(function (box) {
+    box.addEventListener("change", function () { if (box.form) box.form.submit(); });
+  });
+  document.querySelectorAll("select[data-autosubmit]").forEach(function (select) {
+    select.addEventListener("change", function () { if (select.form) select.form.submit(); });
+  });
 
   // ---- table search-as-you-type ----------------------------------------
   document.querySelectorAll("[data-table-filter]").forEach(function (input) {
@@ -549,94 +648,21 @@
     });
   });
 
-  // ---- entry form: type driven fields and secret heuristic --------------
-  var catalogNode = document.getElementById("entry-types-data");
-  var formStateNode = document.getElementById("entry-form-state");
-  if (catalogNode && formStateNode) {
-    var catalog = JSON.parse(catalogNode.textContent || "[]");
-    var formState = JSON.parse(formStateNode.textContent || "{}");
-    var catalogByName = {};
-    catalog.forEach(function (t) { catalogByName[t.name] = t; });
-    var typeSelect = document.getElementById("entry_type");
-    var guidance = document.getElementById("type-guidance");
-
-    function setSectionEnabled(section, enabled) {
-      section.hidden = !enabled;
-      section.querySelectorAll("input, textarea, select").forEach(function (el) {
-        el.disabled = !enabled;
-      });
-    }
-
-    function applyType(typeName, setDefaults) {
-      document.querySelectorAll(".fields-section[data-type]").forEach(function (section) {
-        setSectionEnabled(section, section.getAttribute("data-type") === typeName);
-      });
-      var spec = catalogByName[typeName];
-      if (guidance) guidance.textContent = spec ? (spec.guidance || "") : "";
-      var ownerOnly = !!(spec && spec.default_modes && spec.default_modes.owner_only);
-      document.getElementById("entry-tokens").hidden = ownerOnly;
-      var accessDisclosure = document.getElementById("disc-entry-access");
-      if (accessDisclosure) accessDisclosure.hidden = ownerOnly;
-      updateExpandAll();
-      document.getElementById("mode-help").hidden = ownerOnly;
-      document.querySelectorAll("input[data-mode]").forEach(function (box) {
-        var mode = box.getAttribute("data-mode");
-        box.closest("label").hidden = ownerOnly && mode !== "owner_only";
-        if (ownerOnly && mode !== "owner_only") {
-          box.disabled = true;
-          box.checked = false;
-          return;
-        }
-        box.disabled = false;
-        if (setDefaults && spec) {
-          box.checked = !!spec.default_modes[mode];
-        }
-      });
-    }
-
-    if (typeSelect && typeSelect.tagName === "SELECT") {
-      typeSelect.addEventListener("change", function () { applyType(typeSelect.value, true); });
-      // A server-prepared draft (duplicate structure, or an error re-render)
-      // carries its own mode/token state: do not override it with catalog
-      // defaults on load.
-      applyType(typeSelect.value || formState.entry_type, !formState.is_edit && !formState.draft);
-    } else if (formState.entry_type) {
-      // Edit page: the type control shows the friendly display name, so the
-      // canonical type id comes from the form state. Guidance and the
-      // owner-only hard limits must keep working from it.
-      applyType(formState.entry_type, false);
-    }
-
-    var secretHints = /(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential|bearer\s)/i;
-    var secretValues = /(BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{10,}\.)/;
-    function looksSecret(label, value) {
-      if (!value || !value.trim()) return false;
-      if (secretValues.test(value)) return true;
-      if (secretHints.test(label || "")) return true;
-      var compact = value.replace(/\s+/g, "");
-      if (compact.length >= 32 && /^[A-Za-z0-9+/=_-]+$/.test(compact)) {
-        if (/[0-9]/.test(compact) && /[A-Z]/.test(compact) && /[a-z]/.test(compact)) return true;
-      }
-      return false;
-    }
-    function checkPlainField(input) {
-      var wrapper = input.closest(".field");
-      if (!wrapper) return;
-      var warning = wrapper.querySelector(".secret-warning");
-      if (!warning) return;
-      warning.hidden = !looksSecret(input.getAttribute("data-field-label") || "", input.value);
-    }
-    document.querySelectorAll("[data-plain-field]").forEach(function (input) {
-      input.addEventListener("input", function () { checkPlainField(input); });
-      checkPlainField(input);
-    });
-
+  // ---- fields of the owner's own, on the Add page, the entry page and the edit page
+  (function () {
     document.querySelectorAll("[data-add-custom-row]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var container = btn.closest(".custom-fields");
-        var row = container.querySelector(".custom-row");
+        // A row from this list, from the page's empty template, or from the type "Other".
+        var template = container.querySelector("template");
+        var row = container.querySelector(".custom-row") ||
+          (template && template.content.querySelector(".custom-row")) ||
+          document.querySelector(".custom-row");
         if (!row) return;
         var clone = row.cloneNode(true);
+        clone.querySelectorAll("input, textarea, select").forEach(function (el) {
+          el.disabled = false;
+        });
         clone.querySelectorAll("input, textarea").forEach(function (el) { el.value = ""; });
         // A cloned row starts as a secret field again, whatever the row it
         // was cloned from.
@@ -644,6 +670,7 @@
         var generateBtn = clone.querySelector("[data-generate-row]");
         if (generateBtn) generateBtn.disabled = false;
         container.insertBefore(clone, btn);
+        clone.querySelector("input").focus();
       });
     });
 
@@ -697,6 +724,148 @@
         btn.disabled = true;
       });
     }
+  })();
+
+  // ---- entry form: type driven fields and secret heuristic --------------
+  var catalogNode = document.getElementById("entry-types-data");
+  var formStateNode = document.getElementById("entry-form-state");
+  if (catalogNode && formStateNode) {
+    var catalog = JSON.parse(catalogNode.textContent || "[]");
+    var formState = JSON.parse(formStateNode.textContent || "{}");
+    var catalogByName = {};
+    catalog.forEach(function (t) { catalogByName[t.name] = t; });
+    var typeSelect = document.getElementById("entry_type");
+    var guidance = document.getElementById("type-guidance");
+    var whoRadios = document.querySelectorAll("#entry-form input[name='who']");
+
+    function setSectionEnabled(section, enabled) {
+      section.hidden = !enabled;
+      section.querySelectorAll("input, textarea, select").forEach(function (el) {
+        el.disabled = !enabled;
+      });
+    }
+
+    function applyType(typeName, setDefaults) {
+      document.querySelectorAll(".fields-section[data-type]").forEach(function (section) {
+        setSectionEnabled(section, section.getAttribute("data-type") === typeName);
+      });
+      var spec = catalogByName[typeName];
+      if (guidance) guidance.textContent = spec ? (spec.guidance || "") : "";
+      var ownerOnly = !!(spec && spec.default_modes && spec.default_modes.owner_only);
+      if (!whoRadios.length) document.getElementById("entry-tokens").hidden = ownerOnly;
+      var accessDisclosure = document.getElementById("disc-entry-access");
+      if (accessDisclosure) accessDisclosure.hidden = ownerOnly;
+      updateExpandAll();
+      var modeHelp = document.getElementById("mode-help");
+      if (modeHelp) modeHelp.hidden = ownerOnly;
+      document.querySelectorAll("input[data-mode]").forEach(function (box) {
+        var mode = box.getAttribute("data-mode");
+        box.closest("label").hidden = ownerOnly && mode !== "owner_only";
+        if (ownerOnly && mode !== "owner_only") {
+          box.disabled = true;
+          box.checked = false;
+          return;
+        }
+        box.disabled = false;
+        if (setDefaults && spec) {
+          box.checked = !!spec.default_modes[mode];
+        }
+      });
+      if (whoRadios.length) syncNewEntry(typeName, ownerOnly);
+    }
+
+    // ---- Add entry page: type tiles and "who can use it" -----------------
+    // The select stays the real control. The tiles only set it.
+    var tiles = document.querySelectorAll("[data-type-tile]");
+    if (tiles.length && typeSelect) {
+      document.getElementById("type-tiles").hidden = false;
+      document.getElementById("type-choice").classList.add("visually-hidden");
+      typeSelect.tabIndex = -1;
+      tiles.forEach(function (tile) {
+        tile.addEventListener("click", function () {
+          typeSelect.value = tile.getAttribute("data-type-tile");
+          typeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      });
+    }
+    function syncWho() {
+      var chosen = document.querySelector("#entry-form input[name='who']:checked");
+      var who = chosen ? chosen.value : "none";
+      var tokenList = document.getElementById("entry-tokens");
+      tokenList.hidden = who !== "chosen";
+      var boxes = tokenList.querySelectorAll("input[type='checkbox']");
+      var ticked = false;
+      boxes.forEach(function (box) {
+        box.disabled = who !== "chosen";
+        if (box.checked) ticked = true;
+      });
+      document.getElementById("how-used").hidden = who === "none";
+      whoRadios.forEach(function (radio) { radio.setCustomValidity(""); });
+      var hub = document.querySelector("#entry-form input[name='modes'][value='hub']");
+      var fetchBox = document.querySelector("#entry-form input[name='modes'][value='fetch']");
+      if (who === "chosen" && !ticked) {
+        chosen.setCustomValidity("Tick at least one tool, or choose No tools.");
+      } else if (who !== "none" && !hub.checked && !fetchBox.checked) {
+        chosen.setCustomValidity("Choose how the tools use this entry.");
+      }
+    }
+    function syncNewEntry(typeName, ownerOnly) {
+      tiles.forEach(function (tile) {
+        tile.setAttribute("aria-pressed", String(tile.getAttribute("data-type-tile") === typeName));
+      });
+      document.getElementById("no-type-yet").hidden = !!typeName;
+      document.getElementById("owner-type-note").hidden = !ownerOnly;
+      var writes = document.getElementById("writes-choice");
+      writes.hidden = typeName !== "api_key_or_token";
+      writes.querySelector("input").disabled = writes.hidden;
+      whoRadios.forEach(function (radio) {
+        var closed = ownerOnly && radio.value !== "none";
+        radio.disabled = closed;
+        radio.closest("label").hidden = closed;
+        if (ownerOnly && radio.value === "none") radio.checked = true;
+      });
+      syncWho();
+    }
+    if (whoRadios.length) {
+      document.getElementById("step-access").addEventListener("change", syncWho);
+    }
+
+    if (typeSelect && typeSelect.tagName === "SELECT") {
+      typeSelect.addEventListener("change", function () { applyType(typeSelect.value, true); });
+      // A server-prepared draft (duplicate structure, or an error re-render)
+      // carries its own mode/token state: do not override it with catalog
+      // defaults on load.
+      applyType(typeSelect.value || formState.entry_type, !formState.is_edit && !formState.draft);
+    } else if (formState.entry_type) {
+      // Edit page: the type control shows the friendly display name, so the
+      // canonical type id comes from the form state. Guidance and the
+      // owner-only hard limits must keep working from it.
+      applyType(formState.entry_type, false);
+    }
+
+    var secretHints = /(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential|bearer\s)/i;
+    var secretValues = /(BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{10,}\.)/;
+    function looksSecret(label, value) {
+      if (!value || !value.trim()) return false;
+      if (secretValues.test(value)) return true;
+      if (secretHints.test(label || "")) return true;
+      var compact = value.replace(/\s+/g, "");
+      if (compact.length >= 32 && /^[A-Za-z0-9+/=_-]+$/.test(compact)) {
+        if (/[0-9]/.test(compact) && /[A-Z]/.test(compact) && /[a-z]/.test(compact)) return true;
+      }
+      return false;
+    }
+    function checkPlainField(input) {
+      var wrapper = input.closest(".field");
+      if (!wrapper) return;
+      var warning = wrapper.querySelector(".secret-warning");
+      if (!warning) return;
+      warning.hidden = !looksSecret(input.getAttribute("data-field-label") || "", input.value);
+    }
+    document.querySelectorAll("[data-plain-field]").forEach(function (input) {
+      input.addEventListener("input", function () { checkPlainField(input); });
+      checkPlainField(input);
+    });
 
     // ---- dirty-state tracking ---------------------------------------------
     // The native unload warning appears only while the entry form holds
@@ -1132,7 +1301,8 @@
       if (typeof rawValue !== "string") return;
       var el = form.querySelector('[name="' + key + '"]');
       if (el && el.type === "checkbox" && el.getAttribute("data-type") === "bool") return;
-      if (rawValue === "") return;
+      // A blank is sent only when the owner cleared a saved, optional value.
+      if (rawValue === "" && !(el && el.hasAttribute("data-clearable") && el.defaultValue)) return;
       if (key === "expected_revision" || el && el.type === "number") {
         obj[key] = Number(rawValue);
         return;
@@ -1210,6 +1380,10 @@
           } else {
             showMessage("Saved.");
           }
+          if (form.getAttribute("data-then")) {
+            window.location.href = form.getAttribute("data-then");
+            return;
+          }
           if (form.getAttribute("data-reload") === "true") {
             window.setTimeout(function () { window.location.reload(); }, 250);
           }
@@ -1221,17 +1395,16 @@
   // attach-mode warning
   var attachSelect = document.querySelector("[data-attach-mode]");
   if (attachSelect) {
-    var showQueryWarning = function () {
+    var syncAttachChoice = function () {
       var warning = document.getElementById("query-warning");
       if (warning) warning.hidden = attachSelect.value !== "query";
-      if (attachSelect.value === "query") {
-        // The query parameter field lives in the advanced section.
-        var advanced = document.getElementById("disc-api-advanced");
-        if (advanced && !advanced.open) advanced.open = true;
-      }
+      // Only the options that this choice needs. The hidden ones keep their saved values.
+      document.querySelectorAll("[data-attach-for]").forEach(function (field) {
+        field.hidden = field.getAttribute("data-attach-for") !== attachSelect.value;
+      });
     };
-    attachSelect.addEventListener("change", showQueryWarning);
-    showQueryWarning();
+    attachSelect.addEventListener("change", syncAttachChoice);
+    syncAttachChoice();
   }
 
   // backup download
@@ -1251,7 +1424,7 @@
             var url = URL.createObjectURL(blob);
             var link = document.createElement("a");
             link.href = url;
-            link.download = "password-hub-backup.gphbackup";
+            link.download = "giljo-aph-backup.gphbackup";
             document.body.appendChild(link);
             link.click();
             link.remove();

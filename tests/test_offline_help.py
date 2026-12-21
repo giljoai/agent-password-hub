@@ -146,9 +146,10 @@ def _ui_signin(page: Page, base: str, *, setup: bool = False) -> None:
     if setup:
         page.goto(base + "/setup")
         page.fill("#password", PASSWORD)
-        page.check("input[name='confirm_recovery_key_stored']")
+        page.fill("#password_again", PASSWORD)
         page.click("button[type='submit']")
-        page.click("text=Continue to sign in")
+        page.check("#recovery-key-stored")
+        page.click("text=Finish and sign in")
     page.fill("#password", PASSWORD)
     page.click("button[type='submit']")
     page.wait_for_url("**/entries")
@@ -307,9 +308,13 @@ def test_help_browser_states_navigation_anchors_catalogs_and_remote_free(
 
         ids = page.evaluate("() => Array.from(document.querySelectorAll('[id]')).map(e => e.id)")
         assert len(ids) == len(set(ids))
+        # One topic at a time: the address chooses it, and only that topic shows.
+        expect(page.locator(".topic-pane:not([hidden])")).to_have_count(1)
         for section in CONTENT_SECTIONS:
+            page.evaluate("id => { location.hash = id; }", section)
             target = page.locator(f"#{section}")
             expect(target).to_be_visible()
+            expect(page.locator(".topic-pane:not([hidden])")).to_have_count(1)
             assert target.inner_text().strip()
             assert target.get_attribute("aria-hidden") != "true"
         toc_targets = page.locator("#help-contents a[href^='#']").evaluate_all(
@@ -317,24 +322,37 @@ def test_help_browser_states_navigation_anchors_catalogs_and_remote_free(
         )
         assert not set(CONTENT_SECTIONS) - set(toc_targets)
 
-        anchors = page.locator("a[href^='#'], a[href^='/help#']").evaluate_all(
-            """els => els.map(a => {
-              const href = a.getAttribute('href');
-              const frag = href.startsWith('/help#') ? href.slice(6) : href.slice(1);
-              const t = document.getElementById(frag);
-              if (!t) return {href, found: false};
-              const r = t.getBoundingClientRect();
-              const s = getComputedStyle(t);
-              return {href, found: true, visible: r.width > 0 && r.height > 0 &&
-                s.display !== 'none' && s.visibility !== 'hidden',
-                ariaHidden: t.getAttribute('aria-hidden'),
-                textLen: (t.textContent || '').trim().length};
-            })"""
+        hrefs = page.locator("a[href^='#'], a[href^='/help#']").evaluate_all(
+            "els => els.map(a => a.getAttribute('href'))"
         )
+        anchors = []
+        for href in hrefs:
+            frag = href[6:] if href.startswith("/help#") else href[1:]
+            # Following the link opens the topic that holds its target.
+            page.evaluate("id => { location.hash = id; }", frag)
+            page.wait_for_timeout(20)
+            anchors.append(page.evaluate(
+                """([href, frag]) => {
+                  const t = document.getElementById(frag);
+                  if (!t) return {href, found: false};
+                  const r = t.getBoundingClientRect();
+                  const s = getComputedStyle(t);
+                  return {href, found: true, visible: r.width > 0 && r.height > 0 &&
+                    s.display !== 'none' && s.visibility !== 'hidden',
+                    ariaHidden: t.getAttribute('aria-hidden'),
+                    textLen: (t.textContent || '').trim().length};
+                }""",
+                [href, frag],
+            ))
         for anchor in anchors:
             assert anchor["found"] and anchor["visible"], anchor
             assert anchor["ariaHidden"] != "true" and anchor["textLen"] > 0, anchor
-        assert page.locator("a[href]").evaluate_all(
+        # One outside link only: the maker's site in the footer, with no referrer.
+        maker = page.locator("a.footer-site")
+        expect(maker).to_have_count(1)
+        expect(maker).to_have_attribute("href", "https://giljo.ai")
+        expect(maker).to_have_attribute("rel", "noopener noreferrer")
+        assert page.locator("a[href]:not(.footer-site)").evaluate_all(
             "els => els.every(a => { const h = a.getAttribute('href');"
             " return h.startsWith('#') || (h.startsWith('/') && !h.startsWith('//')"
             " && !h.includes('\\\\')); })"
@@ -355,8 +373,11 @@ def test_help_browser_states_navigation_anchors_catalogs_and_remote_free(
               return !t || !(t.textContent || '').trim();
             }).map(b => b.getAttribute('data-copy-target'))"""
         )
-        assert not broken, broken
-        targets = page.locator("button[data-copy-target]").evaluate_all(
+        # The popup is empty until the owner inspects a prompt.
+        assert broken == ["#inspect-text"], broken
+        for button in page.locator("button[data-inspect]").all():
+            assert page.locator(str(button.get_attribute("data-inspect"))).text_content()
+        targets = page.locator("main button[data-copy-target]").evaluate_all(
             "els => els.map(e => e.getAttribute('data-copy-target'))"
         )
         assert all(
@@ -372,6 +393,7 @@ def test_help_browser_states_navigation_anchors_catalogs_and_remote_free(
         for prompt_id in prompt_ids:
             button = page.locator(f"button[data-copy-target='#{prompt_id}']")
             assert button.count() == 1 and "Copy instructions" in button.inner_text()
+            assert page.locator(f"button[data-inspect='#{prompt_id}']").count() == 1
             assert len(page.locator(f"#{prompt_id}").inner_text().strip()) >= 60
         how_to_copy = page.evaluate(
             """ids => ids.map(id => {
@@ -438,7 +460,7 @@ def test_help_browser_states_navigation_anchors_catalogs_and_remote_free(
             assert prompt.behavior_prompt not in markdown and prompt.behavior_prompt not in template
         for maintenance in MAINTENANCE_PROMPTS:
             assert maintenance.prompt not in markdown and maintenance.prompt not in template
-        assert "Set up the GiljoAI Agent Password Hub MCP server in" not in template
+        assert "Set up the Giljo Agent Password HUB (APH) MCP server in" not in template
 
         origin = base + "/"
         assert all(url == base or url.startswith(origin) for url in requests), requests
@@ -478,9 +500,10 @@ def test_contextual_help_links_visible_accessible_and_resolve(
         check("/recover")
         page.goto(base + "/setup")
         page.fill("#password", PASSWORD)
-        page.check("input[name='confirm_recovery_key_stored']")
+        page.fill("#password_again", PASSWORD)
         page.click("button[type='submit']")
-        page.click("text=Continue to sign in")
+        page.check("#recovery-key-stored")
+        page.click("text=Finish and sign in")
         check("/sign-in")
         page.goto(base + "/sign-in")
         _ui_signin(page, base)
@@ -488,7 +511,6 @@ def test_contextual_help_links_visible_accessible_and_resolve(
             check(path)
         page.goto(base + "/entries/new")
         page.select_option("#entry_type", "api_key_or_token")
-        page.fill("[name='field__api_key_or_token__service']", "Synthetic")
         page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
         page.fill("[name='field__api_key_or_token__token']", CANARY)
         page.fill("#name", "Context Help Entry")
@@ -527,6 +549,8 @@ def test_help_clipboard_copies_exact_help_and_catalog_text(
             ("help-maintenance-1", MAINTENANCE_PROMPTS[0].prompt),
         ]
         for target_id, expected in cases:
+            # Open the topic that holds the text, as a link to it would.
+            page.evaluate("id => { location.hash = id; }", target_id)
             page.evaluate(
                 """id => {
                   let p = document.getElementById(id)?.parentElement;

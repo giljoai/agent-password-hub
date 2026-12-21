@@ -53,7 +53,6 @@ ALLOWED_DISCLOSURE_IDS = {
     "disc-ssh-templates",
     "disc-ssh-settings",
     "disc-ssh-run",
-    "disc-api-advanced",
     "disc-api-call",
     "disc-settings-limits",
     "disc-settings-startup",
@@ -606,7 +605,7 @@ def test_duplicate_route_renders_unsaved_schema_without_source_values(
     ]
     assert _values(form, "custom_value") == ["", "", ""]
     # Clean permissions: modes preset to owner_only only, no token restriction.
-    assert _values(form, "modes") == ["owner_only"]
+    assert _values(form, "who") == ["none"]
     assert _values(form, "allowed_token_ids") == []
     assert _values(form, "environment") == [""]
 
@@ -657,7 +656,6 @@ def test_duplicate_draft_requires_fresh_values_and_clean_creation(
     assert fresh.fields[1].value == NEW_SECRET
     assert fresh.fields[2].value == "new secret two"
     assert [v.value for v in fresh.fields[1].versions] == [NEW_SECRET]
-    assert fresh.allowed_modes == {"owner_only"}
     assert fresh.allowed_token_ids == []
     assert fresh.aliases == []
     assert fresh.description == ""
@@ -1014,7 +1012,7 @@ def test_editor_guidance_marks_required_optional_and_keeps_usage_notes_advisory(
     for html_text in (create_html, edit_page.text):
         lowered = html_text.lower()
         assert "API key or token" in html_text
-        assert "Service name" in html_text
+        assert "Address of the service" in html_text
         assert "Base URL the token may be sent to" in html_text
         assert re.search(r"\brequired\b", lowered)
         assert re.search(r"\boptional\b", lowered)
@@ -1179,9 +1177,10 @@ def _new_browser_page(
 def _browser_sign_in(page: Page, base: str) -> None:
     page.goto(base + "/setup")
     page.fill("#password", PASSWORD)
-    page.check("input[name='confirm_recovery_key_stored']")
+    page.fill("#password_again", PASSWORD)
     page.click("button[type='submit']")
-    page.click("text=Continue to sign in")
+    page.check("#recovery-key-stored")
+    page.click("text=Finish and sign in")
     page.fill("#password", PASSWORD)
     page.click("button[type='submit']")
     page.wait_for_url("**/entries")
@@ -1234,10 +1233,11 @@ def test_browser_friendly_badges_guidance_and_owner_only_edit_limits(
         page.goto(base + "/entries/new")
         page.select_option("#entry_type", "sudo_linux_admin")
         section = page.locator(".type-section[data-type='sudo_linux_admin']")
-        expect(section.locator(".badge-required")).to_have_count(3)
-        expect(section.locator(".badge-optional")).to_have_count(1)
-        assert section.locator(".badge-kind-secret").count() >= 1
-        assert section.locator(".badge-kind-plain").count() >= 1
+        # The browser asks for the three required fields. The optional one waits in More fields.
+        expect(section.locator("[required]")).to_have_count(3)
+        expect(section.locator(".more-fields [data-field='ip_address']")).to_have_count(1)
+        expect(section.locator("[data-field='password'] label")).to_have_text("Password")
+        expect(section.locator("[data-field='account'] label")).to_contain_text("not secret")
 
         page.goto(f"{base}/entries/{sudo.id}/edit")
         page.wait_for_load_state("load")
@@ -1261,10 +1261,10 @@ def test_browser_friendly_badges_guidance_and_owner_only_edit_limits(
 
         page.goto(f"{base}/entries/{sudo.id}")
         page.wait_for_load_state("load")
-        assert page.locator(".field-block .badge-required").count() >= 1
-        assert page.locator(".field-block .badge-optional").count() >= 1
-        assert page.locator(".field-block .badge-kind-secret").count() >= 1
-        assert page.locator(".field-block .badge-kind-plain").count() >= 1
+        # The entry page names each field in the owner's words and marks what is not secret.
+        expect(page.locator("#secret .field-block h3").first).to_have_text("Password")
+        assert page.locator("#secret .field-block:has-text('not secret')").count() >= 1
+        assert page.locator(".field-block .badge").count() == 0
         assert CANARY not in page.content()
 
         # Owner-only type on the edit form: JS hides/disables hub and fetch so
@@ -1304,7 +1304,7 @@ def test_browser_duplicate_structure_draft_and_clean_creation(
         page.wait_for_load_state("load")
         for secret_value in (CANARY, ROTATED, CANARY_TWO):
             assert secret_value not in page.content()
-        page.click("a:has-text('Duplicate structure')")
+        page.click("a:has-text('New entry like this')")
         page.wait_for_url(re.compile(rf"/entries/{source.id}/duplicate$"))
         page.wait_for_load_state("load")
         html = page.content()
@@ -1332,9 +1332,8 @@ def test_browser_duplicate_structure_draft_and_clean_creation(
         ]
         values = page.locator("textarea[name='custom_value']")
         assert values.evaluate_all("els => els.map(e => e.value)") == ["", "", ""]
-        expect(page.locator("input[name='modes'][value='owner_only']")).to_be_checked()
-        expect(page.locator("input[name='modes'][value='hub']")).not_to_be_checked()
-        expect(page.locator("input[name='modes'][value='fetch']")).not_to_be_checked()
+        expect(page.locator("input[name='who'][value='none']")).to_be_checked()
+        expect(page.locator("#how-used")).to_be_hidden()
         assert page.locator("input[name='allowed_token_ids']:checked").count() == 0
         # Banner names the source as context only; no source identity is in a control.
         if page.locator(".alert-info").count():
@@ -1359,7 +1358,6 @@ def test_browser_duplicate_structure_draft_and_clean_creation(
             NEW_SECRET,
             "CHILD_SECOND_SECRET",
         ]
-        assert fresh.allowed_modes == {"owner_only"}
         assert fresh.allowed_token_ids == []
         assert fresh.aliases == []
         assert fresh.description == ""
@@ -1381,7 +1379,6 @@ def test_browser_duplicate_structure_draft_and_clean_creation(
             name="Browser Typed Legacy Source",
             entry_type="api_key_or_token",
             fields=[
-                {"label": "service", "kind": "plain", "value": "Typed Source Service"},
                 {"label": "base_url", "kind": "plain", "value": "https://typed.example.test"},
                 {"label": "token", "kind": "secret", "value": CANARY},
                 {
@@ -1396,7 +1393,7 @@ def test_browser_duplicate_structure_draft_and_clean_creation(
         )
         page.goto(f"{base}/entries/{typed_source.id}")
         page.wait_for_load_state("load")
-        page.click("a:has-text('Duplicate structure')")
+        page.click("a:has-text('New entry like this')")
         page.wait_for_url(re.compile(rf"/entries/{typed_source.id}/duplicate$"))
         page.wait_for_load_state("load")
         typed_html = page.content()
@@ -1433,10 +1430,9 @@ def test_browser_duplicate_structure_draft_and_clean_creation(
         page.locator("button[data-add-custom-row]:visible").click()
         expect(page.locator("input[name='custom_label']:visible")).to_have_count(2)
         assert page.locator("input[name='custom_label']:visible").nth(1).input_value() == ""
-        expect(page.locator("input[name='modes'][value='owner_only']")).to_be_checked()
+        expect(page.locator("input[name='who'][value='none']")).to_be_checked()
         assert page.locator("input[name='allowed_token_ids']:checked").count() == 0
         page.fill("#name", "Browser Typed Legacy Child")
-        page.fill("[name='field__api_key_or_token__service']", "Fresh Typed Service")
         page.fill("[name='field__api_key_or_token__base_url']", "https://fresh-typed.example.test")
         page.fill("[name='field__api_key_or_token__token']", NEW_SECRET)
         page.locator("textarea[name='custom_value']:visible").first.fill(
@@ -1448,12 +1444,11 @@ def test_browser_duplicate_structure_draft_and_clean_creation(
         assert typed_child_id != typed_source.id
         typed_child = app.state.hub.vault.get_entry(typed_child_id, reveal_secrets=True)
         typed_by_label = {f.label: f for f in typed_child.fields}
-        assert typed_by_label["service"].value == "Fresh Typed Service"
         assert typed_by_label["token"].value == NEW_SECRET
         assert typed_by_label["legacy_extra"].kind == "secret"
         assert typed_by_label["legacy_extra"].value == "BROWSER_LEGACY_SECRET"
         assert typed_by_label["legacy_extra"].description == "Legacy extra description"
-        assert typed_child.allowed_modes == {"owner_only"}
+        assert "owner_only" not in typed_child.allowed_modes and typed_child.allowed_token_ids == []
         assert typed_child.allowed_token_ids == []
         assert typed_child.aliases == []
         assert typed_child.environment is None
@@ -1667,9 +1662,6 @@ def test_browser_generator_local_only_dirty_and_storage_hygiene(
         page.goto(base + "/entries/new")
         page.wait_for_load_state("load")
         page.select_option("#entry_type", "other")
-        custom_section = page.locator("#disc-entry-custom")
-        if custom_section.get_attribute("open") is None:
-            custom_section.locator("summary").click()
         row = page.locator(".custom-row").first
         row.locator("select[name='custom_kind']").select_option("plain")
         expect(row.locator("[data-generate-row]")).to_be_disabled()
@@ -1948,7 +1940,6 @@ def test_browser_dirty_warning_validation_save_and_reload_reset(
         page.goto(base + "/entries/new")
         page.wait_for_load_state("load")
         page.select_option("#entry_type", "api_key_or_token")
-        page.fill("[name='field__api_key_or_token__service']", "Synthetic")
         page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
         page.fill("[name='field__api_key_or_token__token']", CANARY)
         page.fill("#name", "Dirty Save Clears")
@@ -1996,7 +1987,6 @@ def test_duplicate_typed_entry_carries_legacy_extra_schema(
         name="Typed Legacy Source",
         entry_type="api_key_or_token",
         fields=[
-            {"label": "service", "kind": "plain", "value": "Legacy Service"},
             {"label": "base_url", "kind": "plain", "value": "https://legacy.example.test"},
             {"label": "token", "kind": "secret", "value": CANARY},
             {
@@ -2042,7 +2032,7 @@ def test_duplicate_typed_entry_carries_legacy_extra_schema(
     assert token.id not in _values(form, "allowed_token_ids")
     assert _values(form, "entry_type") == ["api_key_or_token"]
     assert _values(form, "name") == [""]
-    for typed_field in ("service", "base_url", "token"):
+    for typed_field in ("base_url", "token"):
         assert _values(form, f"field__api_key_or_token__{typed_field}") == [""]
     labels = _values(form, "custom_label")
     kinds = _values(form, "custom_kind")
@@ -2062,7 +2052,7 @@ def test_duplicate_typed_entry_carries_legacy_extra_schema(
         ("legacy_extra", "secret", "Legacy extra description", ""),
         ("legacy_plain, tag", "plain", "Legacy plain description", ""),
     ]
-    assert _values(form, "modes") == ["owner_only"]
+    assert _values(form, "who") == ["none"]
     assert _values(form, "environment") == [""]
 
     def _clean_draft() -> _Form:
@@ -2081,7 +2071,6 @@ def test_duplicate_typed_entry_carries_legacy_extra_schema(
     # Ordinary create accepts the extra schema plus fresh required typed values.
     draft = _clean_draft()
     _set(draft, "name", "Typed Legacy Child")
-    _set(draft, "field__api_key_or_token__service", "Fresh Service")
     _set(draft, "field__api_key_or_token__base_url", "https://fresh.example.test")
     _set(draft, "field__api_key_or_token__token", NEW_SECRET)
     _set(draft, "custom_value", ["CHILD_LEGACY_SECRET", "CHILD_TAG"])
@@ -2099,7 +2088,6 @@ def test_duplicate_typed_entry_carries_legacy_extra_schema(
     by_label = {f.label: f for f in child.fields}
     assert child.name == "Typed Legacy Child"
     assert child.type == "api_key_or_token"
-    assert by_label["service"].value == "Fresh Service"
     assert by_label["base_url"].value == "https://fresh.example.test"
     assert by_label["token"].value == NEW_SECRET
     assert by_label["legacy_extra"].kind == "secret"
@@ -2108,7 +2096,6 @@ def test_duplicate_typed_entry_carries_legacy_extra_schema(
     assert by_label["legacy_plain, tag"].kind == "plain"
     assert by_label["legacy_plain, tag"].value == "CHILD_TAG"
     assert by_label["legacy_plain, tag"].description == "Legacy plain description"
-    assert child.allowed_modes == {"owner_only"}
     assert child.allowed_token_ids == []
     assert child.aliases == []
     assert child.description == ""
@@ -2122,7 +2109,6 @@ def test_duplicate_typed_entry_carries_legacy_extra_schema(
     source_values = {f.label: f.value for f in source_after.fields}
     assert source_values["token"] == CANARY
     assert source_values["legacy_extra"] == CANARY_TWO
-    assert source_values["service"] == "Legacy Service"
 
     # An empty typed draft fails safe without creating an entry.
     blank_draft = _clean_draft()

@@ -1,24 +1,31 @@
 {% extends "base.html" %}
+{% set error_in_card = true %}
 {% block content %}
-<div class="workflow wf-auth card">
-<h1><span class="mdi mdi-lock-plus-outline" aria-hidden="true"></span> Set up the hub <a class="help-link" href="/help#install-and-first-run" aria-label="Help: first-run setup and the recovery key"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
-<p>Create the owner password. First-run setup is only available from loopback on the server.</p>
+<div class="auth-wrap">
+<div class="auth-brand"><img src="/static/brand/gil-key.svg" alt="" width="59" height="29"><strong>Agent Password Hub</strong></div>
+<section class="auth-card">
+<h1>Set up your hub <a class="help-link" href="/help#install-and-first-run" aria-label="Help: first-run setup and the recovery key"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
+<p class="auth-line">This page works only on the hub computer itself.</p>
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if not bootstrap_allowed %}
 <div class="alert alert-error" role="alert">
-  First-run setup is only allowed from the server's loopback address. Open this page on the hub host.
+  Open this page on the hub computer itself. Setup from another computer is not allowed.
 </div>
 {% else %}
 <form method="post" action="/setup" class="form-stack" data-validate-secret="true">
   <div class="field">
-    <label for="password">Owner password</label>
+    <label for="password">Choose an owner password</label>
     <input type="password" id="password" name="password" autocomplete="new-password" required>
   </div>
-  <label class="checkbox">
-    <input type="checkbox" name="confirm_recovery_key_stored" value="1" required>
-    I understand the recovery key is shown once and I will store it offline.
-  </label>
-  <button type="submit" class="btn btn-primary">Create hub</button>
+  <div class="field">
+    <label for="password_again">Type it again</label>
+    <input type="password" id="password_again" name="password_again" autocomplete="new-password" required>
+  </div>
+  <p class="hint">Use a long one. Nobody can reset it for you. Next you get a recovery key.</p>
+  <button type="submit" class="btn btn-primary auth-wide">Next: your recovery key</button>
 </form>
 {% endif %}
+</section>
+<p class="auth-foot"><a href="/help">Help</a> works without signing in.</p>
 </div>
 {% endblock %}

@@ -7,11 +7,13 @@ from fastapi import APIRouter, Request, Response
 from .api_deps import client_ip, get_state
 from .errors import LinkGoneError
 from .hub_state import HubState
+from .workers import LINKS
 
 router = APIRouter(tags=["fetch"])
 
 
 @router.get("/t/{token}", include_in_schema=False)
+@LINKS
 def fetch_link(request: Request, token: str) -> Response:
     hub: HubState = get_state(request)
     try:

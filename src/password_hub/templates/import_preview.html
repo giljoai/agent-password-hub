@@ -1,68 +1,56 @@
 {% extends "base.html" %}
-{% import "disclosures.html" as disclosures %}
+{% from "parts.html" import import_steps %}
 {% block content %}
 <div class="workflow">
-<p class="wf-step">Step 2 of 3 · Review and confirm</p>
-<h1>Review import ({{ count }} {{ 'proposal' if count == 1 else 'proposals' }})</h1>
-<p>Values below are redacted. Adjust names, types, merge/split or skip, then confirm. Nothing is written until you confirm.</p>
+<a class="back-link" href="/import"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Choose other files</a>
+<div class="title-row"><h1>Review import ({{ count }} {{ 'entry' if count == 1 else 'entries' }} found)</h1></div>
+{{ import_steps(2) }}
+<p class="lead">Values are hidden: you see the length and up to two characters at each end. Change a name or a type, skip what you do not want, then save. Nothing is saved before that. Every new entry starts with “No tools”.</p>
+{% for f in skipped_files %}<div class="notice-line skipped-file"><span class="mdi mdi-alert-outline" aria-hidden="true"></span>{{ f[0] }} was skipped: {{ f[1] }}.</div>{% endfor %}
 <form method="post" action="/import/{{ import_id }}/confirm" class="form-stack">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="confirm" value="1">
   {% for p in proposals %}
-  <section class="card proposal form-stack" data-proposal-index="{{ loop.index0 }}">
-    <h2>{{ loop.index }}. {{ p.name }} <span class="badge">{{ p.entry_type }}</span>{% if p.retired %} <span class="badge">retired</span>{% endif %}</h2>
-    <p class="hint">Source: {{ p.source_file }}{% if p.older_version_of %} · older version of {{ p.older_version_of }}{% endif %}{% if p.description %} · {{ p.description }}{% endif %}</p>
-    <div class="wf-grid">
-    <div class="field">
-      <label for="name-{{ loop.index0 }}">Entry name</label>
-      <input id="name-{{ loop.index0 }}" name="name_{{ loop.index0 }}" type="text" value="{{ p.name }}">
+  {% set i = loop.index0 %}
+  <section class="proposal import-row" data-proposal-index="{{ i }}">
+    <div class="import-main">
+      <div class="field"><label for="name-{{ i }}" class="visually-hidden">Entry name</label>
+        <input id="name-{{ i }}" name="name_{{ i }}" type="text" value="{{ p.name }}"></div>
+      <div class="field"><label for="type-{{ i }}" class="visually-hidden">Entry type</label>
+        <select id="type-{{ i }}" name="type_{{ i }}">
+          {% for t in import_types %}<option value="{{ t.name }}" {% if t.name == p.entry_type %}selected{% endif %}>{{ t.display_name }}</option>{% endfor %}
+        </select></div>
+      <label class="checkbox import-skip"><input type="checkbox" name="skip_{{ i }}" value="1"> Skip</label>
     </div>
-    <div class="field">
-      <label for="type-{{ loop.index0 }}">Entry type</label>
-      <select id="type-{{ loop.index0 }}" name="type_{{ loop.index0 }}">
-        {% for t in import_types %}
-        <option value="{{ t.name }}" {% if t.name == p.entry_type %}selected{% endif %}>{{ t.display_name }}</option>
+    <p class="hint import-source">From {{ p.source_file }}{% if p.older_version_of %} · older version of {{ p.older_version_of }}{% endif %}{% if p.retired %} · <span class="pill pill-quiet">saved as retired</span>{% endif %} · <span class="pill pill-quiet">{{ p.fields|length }} {{ 'field' if p.fields|length == 1 else 'fields' }}</span></p>
+    <details class="real-access import-more"{% if p.retired %} open{% endif %}><summary>Hidden values, join, split</summary>
+      <div class="wf-grid wf-options">
+        <div class="field"><label for="merge-into-{{ i }}">Join into another entry</label>
+          <select id="merge-into-{{ i }}" name="merge_into_{{ i }}">
+            <option value="">Do not join</option>
+            {% for idx in range(proposals|length) %}{% if idx != i %}<option value="{{ idx }}">#{{ idx + 1 }} {{ proposals[idx].name }}</option>{% endif %}{% endfor %}
+          </select></div>
+        <label class="checkbox"><input type="checkbox" name="retired_{{ i }}" value="1" {% if p.retired %}checked{% endif %}> Save as retired (old material)</label>
+        <label class="checkbox"><input type="checkbox" name="split_{{ i }}" value="1"> Split into one entry for each field (“Other” with 2 or more fields)</label>
+      </div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Hidden values of {{ p.name }}">
+      <table class="data-table">
+        <thead><tr><th scope="col">Field</th><th scope="col">Kind</th><th scope="col">Hidden value</th><th scope="col">Description</th></tr></thead>
+        <tbody>
+        {% for label, f in p.fields.items() %}
+          <tr><td>{{ label }}</td><td>{{ f.kind }}</td><td><code>{{ f.redacted }}</code></td><td>{{ f.description or '—' }}</td></tr>
         {% endfor %}
-      </select>
-    </div>
-    <div class="field">
-      <label for="merge-into-{{ loop.index0 }}">Merge into another proposal (optional)</label>
-      <select id="merge-into-{{ loop.index0 }}" name="merge_into_{{ loop.index0 }}">
-        <option value="">Do not merge</option>
-        {% for idx in range(proposals|length) %}{% if idx != loop.index0 %}<option value="{{ idx }}">#{{ idx + 1 }} {{ proposals[idx].name }}</option>{% endif %}{% endfor %}
-      </select>
-    </div>
-    </div>
-    <div class="wf-grid wf-options">
-      <label class="checkbox"><input type="checkbox" name="retired_{{ loop.index0 }}" value="1" {% if p.retired %}checked{% endif %}> Store as retired / older version material</label>
-      <label class="checkbox"><input type="checkbox" name="skip_{{ loop.index0 }}" value="1"> Skip this proposal</label>
-      <label class="checkbox"><input type="checkbox" name="split_{{ loop.index0 }}" value="1"> Split into one entry per field (Other entries with 2+ fields only)</label>
-    </div>
-    <h3 id="fields-{{ loop.index0 }}">Redacted fields</h3>
-    {% call disclosures.disclosure("import-fields-" ~ loop.index0, "Show redacted fields", count=p.fields|length, summary="Length and up to two characters at each end; never full values") %}
-    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="fields-{{ loop.index0 }}">
-    <table class="data-table">
-      <thead><tr><th scope="col">Label</th><th scope="col">Kind</th><th scope="col">Redacted value</th><th scope="col">Description</th></tr></thead>
-      <tbody>
-      {% for label, f in p.fields.items() %}
-        <tr>
-          <td>{{ label }}</td>
-          <td>{{ f.kind }}</td>
-          <td><code>{{ f.redacted }}</code></td>
-          <td>{{ f.description or '—' }}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    </div>
-    {% endcall %}
+        </tbody>
+      </table>
+      </div>
+    </details>
   </section>
   {% endfor %}
   <div class="button-row sticky-actions">
     {% if proposals %}
-    <label class="checkbox"><input type="checkbox" name="confirm" value="1" required> Confirm import: write these entries</label>
-    <button type="submit" class="btn btn-primary">Confirm import</button>
-    {% else %}<p>No proposals found. Choose another source.</p>{% endif %}
-    <a class="btn btn-secondary" href="/import">Cancel</a>
+    <button type="submit" class="btn btn-primary">Save {{ count }} {{ 'entry' if count == 1 else 'entries' }}</button>
+    {% else %}<p>Nothing was found. Choose other files.</p>{% endif %}
+    <a class="btn btn-secondary" href="/import">Back</a>
   </div>
 </form>
 </div>

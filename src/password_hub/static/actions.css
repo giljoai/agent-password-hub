@@ -94,6 +94,11 @@
 .token-list td { border-top: 1px solid var(--line); height: 78px; color: #dfebf6; }
 .token-list td:last-child { text-align: right; }
 .token-list tbody tr:hover { background: #ffffff03; }
+.token-list .badge { margin-top: 4px; }
+.badge-ends-soon { border-color: var(--warning); color: var(--warning); }
+.badge-expired { border-color: var(--danger-strong); color: var(--danger); }
+.token-end { align-items: flex-end; flex-wrap: nowrap; }
+.token-end .field { flex: 1; }
 .token-empty { padding: 36px 24px; text-align: center; color: var(--soft); }
 #all-tokens { display: flex; margin: 4px auto -16px; }
 .agent-id { display: flex; align-items: center; gap: 14px; min-width: 0; }
@@ -123,7 +128,7 @@
 .agent-mark.claude { background: #382e2d; }
 .agent-mark.opencode { background: #262f39; }
 .agent-mark.codex { background: #25486f; }
-.agent-mark:is(.opencode, .cursor, .windsurf, .copilot, .cline, .roocode, .mcp) img {
+.agent-mark:is(.opencode, .hermes, .cursor, .windsurf, .copilot, .cline, .roocode, .mcp) img {
   filter: brightness(0) invert(1);
 }
 .action-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
@@ -243,7 +248,9 @@ dialog.drawer {
   .token-list td:last-child { grid-area: 1 / 2; }
   .token-list td:nth-child(4) { text-align: right; }
   .token-list td:nth-child(4)::before { content: "Used: "; }
-  .token-list td:nth-child(even) { font-size: 13px; color: var(--soft); }
+  .token-list td:nth-child(5) { grid-column: 1 / -1; }
+  .token-list td:nth-child(5)::before { content: "Ends: "; }
+  .token-list td:is(:nth-child(even), :nth-child(5)) { font-size: 13px; color: var(--soft); }
   .agent-id { gap: 10px; }
   .action-tiles { grid-template-columns: 1fr; gap: 10px; }
   .action-tile { display: grid; grid-template-columns: 44px 1fr 20px; gap: 3px 12px; padding: 16px; align-items: center; font-size: 13px; }

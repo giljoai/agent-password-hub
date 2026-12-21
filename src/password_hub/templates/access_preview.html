@@ -25,14 +25,14 @@
            only — never a bearer, value or hash. #}
         <tr {% if subject_heading == 'Token' %}data-token-id="{{ row.id }}"{% else %}data-entry-id="{{ row.id }}"{% endif %} data-access-json="{{ row.preview|tojson|forceescape }}">
           <td data-label="{{ subject_heading }}">{{ row.name }}</td>
-          <td data-label="State"><span class="badge{% if row.state == 'active' %} wf-active{% endif %}">{{ row.state }}</span></td>
+          <td data-label="State"><span class="badge{{ {'active': ' wf-active', 'expired': ' is-warn', 'retired': ' is-warn', 'revoked': ' is-stop'}.get(row.state, '') }}">{{ row.state }}</span></td>
           <td data-label="Discover">{% if row.discover %}<span class="badge wf-active">yes</span>{% else %}<span class="badge">no</span>{% endif %}</td>
           <td data-label="Hub">{% if row.hub %}<span class="badge wf-active">yes</span>{% else %}<span class="badge">no</span>{% endif %}</td>
           <td data-label="Fetch">{% if row.fetch %}<span class="badge wf-active">yes</span>{% else %}<span class="badge">no</span>{% endif %}</td>
           <td data-label="Entry maintenance">
             <div class="grant-list">
             {% for g in row.grants if g.name != 'create_entry' %}
-              <span class="badge{% if g.granted and g.applicable %} wf-active{% endif %}">{{ g.label }}: {{ 'on' if g.granted else 'off' }}{% if g.granted and g.applicable is sameas false %} · not applicable here{% endif %}</span>
+              <span class="badge{% if g.granted and g.applicable %} wf-active{% elif g.granted %} is-warn{% endif %}">{{ g.label }}: {{ 'on' if g.granted else 'off' }}{% if g.granted and g.applicable is sameas false %} · not applicable here{% endif %}</span>
             {% endfor %}
             </div>
           </td>

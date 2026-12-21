@@ -95,6 +95,32 @@ class TokenCreateRequest(ApiModel):
         "rotate_secret",
         "request_retirement",
     ]] | None = None
+    # Null or omitted: the token never ends.
+    expires_in_days: Literal[30, 90] | None = None
+
+
+class TokenEndUpdateRequest(ApiModel):
+    """A new end, counted from now. Null means never, so the field is required."""
+
+    expires_in_days: Literal[30, 90] | None
+
+
+class TokenRenameRequest(ApiModel):
+    name: str
+
+
+class TokenEntriesUpdateRequest(ApiModel):
+    """All active entries, or a selected list. An empty list selects none."""
+
+    entry_scope: Literal["selected_only", "all_active"]
+    entry_limit: list[str] | None = None
+
+
+class EntryDeleteRequest(ApiModel):
+    """Only a retired entry can go. The exact name is the owner's confirmation."""
+
+    expected_revision: int
+    confirm_name: str
 
 
 class TokenGrantsUpdateRequest(ApiModel):
@@ -129,6 +155,10 @@ class ImportProposeRequest(ApiModel):
         if has_dir == has_files:
             raise ValueError("Provide exactly one of directory or files")
         return self
+
+
+class BackupNowRequest(ApiModel):
+    confirm_folder: bool = False
 
 
 class ImportConfirmRequest(ApiModel):

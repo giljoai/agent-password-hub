@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 
+from .errors import DatabaseMissingError, RestoreUnfinishedError
+
 DEFAULT_BASE_URL = "https://127.0.0.1:8443"
 DEFAULT_DB_PATH = Path("/data/vault.db")
 DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -31,6 +33,10 @@ MAX_RESPONSE_BYTES = 64 * 1024
 STATUS_PATH = "/api/v1/bootstrap/status"
 BOOTSTRAP_PATH = "/api/v1/bootstrap"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
+BLOCKED_MESSAGES = {
+    "RESTORE_UNFINISHED": RestoreUnfinishedError().message,
+    "DATABASE_MISSING": DatabaseMissingError().message,
+}
 SAFE_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 
 GetpassFn = Callable[[str], str]
@@ -184,13 +190,14 @@ class BootstrapClient:
                 status = getattr(response, "status", None) or response.getcode()
         except urllib.error.HTTPError as exc:
             code = self._safe_error_code(exc)
-            if code in {"ALREADY_CONFIGURED", "FORBIDDEN", "VALIDATION_ERROR", "RATE_LIMITED"}:
-                messages = {
-                    "ALREADY_CONFIGURED": "Hub is already configured; first-run bootstrap refused.",
-                    "FORBIDDEN": "Bootstrap is only allowed from loopback.",
-                    "VALIDATION_ERROR": "Bootstrap request was rejected as invalid.",
-                    "RATE_LIMITED": "Too many attempts; wait and try again.",
-                }
+            messages = {
+                "ALREADY_CONFIGURED": "Hub is already configured; first-run bootstrap refused.",
+                "FORBIDDEN": "Bootstrap is only allowed from loopback.",
+                "VALIDATION_ERROR": "Bootstrap request was rejected as invalid.",
+                "RATE_LIMITED": "Too many attempts; wait and try again.",
+                **BLOCKED_MESSAGES,
+            }
+            if code in messages:
                 raise BootstrapError(messages[code]) from None
             if code is not None:
                 raise BootstrapError(f"Bootstrap API rejected the request ({code}).") from None
@@ -300,6 +307,9 @@ def _run(
     getpass_fn: GetpassFn | None,
 ) -> None:
     status = client.status()
+    blocked_by = status.get("blocked_by")
+    if blocked_by in BLOCKED_MESSAGES:
+        raise BootstrapError(BLOCKED_MESSAGES[blocked_by])
     if status.get("configured") is True:
         raise BootstrapError("Hub is already configured; first-run bootstrap refused.")
     if status.get("bootstrap_allowed") is not True:

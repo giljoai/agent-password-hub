@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Synthetic acceptance smoke for the packaged GiljoAI Agent Password Hub.
+"""Synthetic acceptance smoke for the packaged Giljo Agent Password HUB.
 
 Runs the full app in-process against a throwaway directory, asserts zero outbound
 socket connections during startup/idle/edit/search/fetch, canary absence from
 list/search/activity/log/backup/at-rest files, one-time fetch link semantics,
-rotation/revocation, cold restart locked + opt-in key file, recovery, and
+rotation/revocation, cold restart with the opt-in key file, recovery, and
 backup/restore with failed restore leaving data intact.
 
 All values are synthetic. Exit 0 only when every check passes.
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import socket
 import sys
 import tempfile
@@ -25,7 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from password_hub.app import create_full_app  # noqa: E402
+from password_hub.app import create_full_app, create_full_app_from_env  # noqa: E402
 from password_hub.errors import BackupError, HubError  # noqa: E402
 from password_hub.hub_state import AppConfig  # noqa: E402
 from password_hub.vault import Vault  # noqa: E402
@@ -53,6 +54,11 @@ def make_app(db_path: Path, key_file: Path | None = None) -> tuple[object, TestC
     )
     app = create_full_app(config=config)
     return app, TestClient(app, client=("127.0.0.1", 55000))
+
+
+def restart() -> TestClient:
+    """Start again the way the container does, from the environment."""
+    return TestClient(create_full_app_from_env(), client=("127.0.0.1", 55000))
 
 
 def headers(csrf: str) -> dict[str, str]:
@@ -289,13 +295,18 @@ def main() -> int:
         restored_entries = client.get("/api/v1/entries").json()["entries"]
         check("restored_entry_present", any(e["id"] == entry_id for e in restored_entries))
 
-        # Enable opt-in key file, cold restart stays locked, key file unlocks.
+        # Enable the opt-in key file. A cold restart opens the vault for agents only.
         enabled = client.patch(
             "/api/v1/settings",
             headers=headers(csrf),
             json={"key_file_enabled": True, "key_file_path": str(key_file)},
         )
         check("keyfile_enable", enabled.status_code == 200 and key_file.exists(), enabled.text)
+        agent_token = client.post(
+            "/api/v1/tokens",
+            headers=headers(csrf),
+            json={"name": "restart-agent", "entry_scope": "all_active"},
+        ).json()["raw_token"]
         check("keyfile_mode_0600", (key_file.stat().st_mode & 0o777) == 0o600)
         db_bytes = db_path.read_bytes()
         check(
@@ -304,7 +315,14 @@ def main() -> int:
         )
         client.close()
 
-        app2, client2 = make_app(db_path, key_file)
+        os.environ.update(
+            GPH_DB_PATH=str(db_path), GPH_KEY_FILE_PATH=str(key_file), GPH_SECURE_COOKIES="0"
+        )
+        os.environ.pop("GPH_INSECURE_MCP", None)
+
+        # An unsafe key file leaves the hub running and locked.
+        key_file.chmod(0o644)
+        client2 = restart()
         status2 = client2.get("/api/v1/auth/status").json()
         check("cold_restart_locked", status2["locked"] is True)
         health2 = client2.get("/healthz").json()
@@ -317,8 +335,38 @@ def main() -> int:
             and ROTATED not in locked_entries.text,
             locked_entries.text[:200],
         )
-        key_login = client2.post("/api/v1/auth/unlock-keyfile")
-        check("keyfile_unlock", key_login.status_code == 200, key_login.text)
+        client2.close()
+        key_file.chmod(0o600)
+
+        client2 = restart()
+        check("keyfile_opens_at_start", client2.get("/healthz").json().get("locked") is False)
+        search_vault = client2.app.state.hub.vault  # type: ignore[attr-defined]
+        hits = search_vault.agent_search(agent_token, "synthetic", source_address="smoke")
+        check("agent_search_after_restart", entry_id in [hit.id for hit in hits])
+        client2.cookies.update(client.cookies)
+        old_cookie = client2.get("/api/v1/entries")
+        check("old_cookie_refused_after_restart", old_cookie.status_code == 401, old_cookie.text)
+        website = client2.get("/entries", follow_redirects=False)
+        check(
+            "website_asks_for_password",
+            website.status_code == 303 and website.headers["location"] == "/sign-in",
+        )
+        for route in ("/api/v1/auth/unlock-keyfile", "/sign-in/keyfile"):
+            refused = client2.post(route)
+            check(
+                f"no_keyfile_sign_in:{route}",
+                refused.status_code == 404 and "set-cookie" not in refused.headers,
+                refused.text,
+            )
+        login2 = client2.post("/api/v1/auth/unlock", json={"password": PASSWORD})
+        check("owner_password_after_restart", login2.status_code == 200, login2.text)
+        locked2 = client2.post(
+            "/api/v1/auth/lock", headers=headers(login2.json()["csrf_token"])
+        )
+        check(
+            "manual_lock_holds",
+            locked2.status_code == 200 and client2.get("/healthz").json()["locked"] is True,
+        )
 
         # Recovery rotates password + recovery key, ends session and locks.
         recovered = client2.post(
@@ -341,8 +389,10 @@ def main() -> int:
         log_text = "\n".join(log_capture.lines)
         check(
             "canary_absent_logs",
-            CANARY not in log_text and ROTATED not in log_text and raw_token not in log_text,
+            CANARY not in log_text and ROTATED not in log_text and raw_token not in log_text
+            and agent_token not in log_text,
         )
+        check("key_absent_logs", key_file.read_text() not in log_text)
         check("total_no_outbound", outbound == [], str(outbound))
         return 0
     finally:

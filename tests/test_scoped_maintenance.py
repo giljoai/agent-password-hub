@@ -47,6 +47,7 @@ from password_hub.maintenance import (
     ProtectedEntryError,
     RequestExistsError,
 )
+from password_hub.tokens import live_token
 
 PASSWORD = "correct horse battery staple"
 CANARY = "SYNTH_CANARY_SECRET_VALUE_9f8e7d6c5b4a"
@@ -448,7 +449,6 @@ def test_create_entry_via_deposit_flow_and_audit(tmp_path: Path) -> None:
         entry_type="api_key_or_token",
         metadata={"name": "Created API", "description": "by agent"},
         fields=[
-            {"label": "service"},
             {"label": "base_url"},
             {"label": "token"},
         ],
@@ -466,7 +466,6 @@ def test_create_entry_via_deposit_flow_and_audit(tmp_path: Path) -> None:
             issued.ticket,
             source_ip=OTHER_IP,
             payload=[
-                {"label": "service", "value": "Example API"},
                 {"label": "base_url", "value": "https://api.example.test"},
                 {"label": "token", "value": NEW_CREATED},
             ],
@@ -478,7 +477,6 @@ def test_create_entry_via_deposit_flow_and_audit(tmp_path: Path) -> None:
         issued.ticket,
         source_ip=AUTH_IP,
         payload=[
-            {"label": "service", "value": "Example API"},
             {"label": "base_url", "value": "https://api.example.test"},
             {"label": "token", "value": NEW_CREATED},
         ],
@@ -499,7 +497,6 @@ def test_create_entry_via_deposit_flow_and_audit(tmp_path: Path) -> None:
             issued.ticket,
             source_ip=AUTH_IP,
             payload=[
-                {"label": "service", "value": "Example API"},
                 {"label": "base_url", "value": "https://api.example.test"},
                 {"label": "token", "value": NEW_CREATED},
             ],
@@ -529,7 +526,7 @@ def test_create_entry_rejects_owner_only_types_and_metadata_escalation(tmp_path:
         source_ip=AUTH_IP,
         entry_type="api_key_or_token",
         metadata={"name": "BodyOnly"},
-        fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+        fields=[{"label": "base_url"}, {"label": "token"}],
     )
     with pytest.raises(ValidationError):
         # Non-text value aimed at a plain field label is refused.
@@ -548,7 +545,6 @@ def test_create_entry_rejects_owner_only_types_and_metadata_escalation(tmp_path:
             issued.ticket,
             source_ip=AUTH_IP,
             payload=[
-                {"label": "service", "value": "Example API"},
                 {"label": "base_url", "value": "https://api.example.test"},
                 {"label": "token", "value": NEW_CREATED},
                 {"label": "extra", "value": "x"},
@@ -559,7 +555,6 @@ def test_create_entry_rejects_owner_only_types_and_metadata_escalation(tmp_path:
         issued.ticket,
         source_ip=AUTH_IP,
         payload=[
-            {"label": "service", "value": "Example API"},
             {"label": "base_url", "value": "https://api.example.test"},
             {"label": "token", "value": NEW_CREATED},
         ],
@@ -593,7 +588,7 @@ def test_create_entry_rejects_owner_only_types_and_metadata_escalation(tmp_path:
                 source_ip=AUTH_IP,
                 entry_type="api_key_or_token",
                 metadata=bad_meta,
-                fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+                fields=[{"label": "base_url"}, {"label": "token"}],
             )
     # Only the successful BodyOnly ticket exists; the refused issue calls wrote none.
     rows = vault._require_unlocked().query("SELECT action FROM mcp_deposits")
@@ -614,7 +609,7 @@ def test_create_entry_missing_required_field_and_duplicate_name(tmp_path: Path) 
             source_ip=AUTH_IP,
             entry_type="api_key_or_token",
             metadata={"name": "Missing"},
-            fields=[{"label": "service"}, {"label": "base_url"}],
+            fields=[{"label": "base_url"}],
         )
     with pytest.raises(DuplicateNameError):
         svc.issue_deposit(
@@ -623,7 +618,7 @@ def test_create_entry_missing_required_field_and_duplicate_name(tmp_path: Path) 
             source_ip=AUTH_IP,
             entry_type="api_key_or_token",
             metadata={"name": "example_api"},
-            fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+            fields=[{"label": "base_url"}, {"label": "token"}],
         )
     vault.lock()
 
@@ -641,7 +636,7 @@ def test_create_deposit_posted_body_replaces_bound_placeholders(
         source_ip=AUTH_IP,
         entry_type="api_key_or_token",
         metadata={"name": "Body entry", "description": "via body"},
-        fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+        fields=[{"label": "base_url"}, {"label": "token"}],
     )
     # A payload that omits a required field is a validation error, not a burn of the ticket.
     with pytest.raises(ValidationError):
@@ -654,7 +649,6 @@ def test_create_deposit_posted_body_replaces_bound_placeholders(
         issued.ticket,
         source_ip=AUTH_IP,
         payload=[
-            {"label": "service", "value": "Example API"},
             {"label": "base_url", "value": "https://api.example.test"},
             {"label": "token", "value": CREATE_CANARY},
         ],
@@ -677,7 +671,7 @@ def test_create_deposit_expires(tmp_path: Path) -> None:
         source_ip=AUTH_IP,
         entry_type="api_key_or_token",
         metadata={"name": "Expiring"},
-        fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+        fields=[{"label": "base_url"}, {"label": "token"}],
     )
     clock[0] = clock[0] + timedelta(seconds=issued.lifetime_seconds + 1)
     with pytest.raises(DepositGoneError):
@@ -685,7 +679,6 @@ def test_create_deposit_expires(tmp_path: Path) -> None:
             issued.ticket,
             source_ip=AUTH_IP,
             payload=[
-                {"label": "service", "value": "Example API"},
                 {"label": "base_url", "value": "https://api.example.test"},
                 {"label": "token", "value": NEW_CREATED},
             ],
@@ -840,7 +833,7 @@ def test_deposit_validation_errors_never_echo_user_fields(tmp_path: Path) -> Non
         source_ip=AUTH_IP,
         entry_type="api_key_or_token",
         metadata={"name": "EchoBody"},
-        fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+        fields=[{"label": "base_url"}, {"label": "token"}],
     )
     import base64 as _b64
 
@@ -850,13 +843,12 @@ def test_deposit_validation_errors_never_echo_user_fields(tmp_path: Path) -> Non
         [{"label": "token", "value": _b64.b64encode(probe.encode()).decode()}],
         [{"label": "token", "value": {"nested": probe}}],
         [
-            {"label": "service", "value": "s"},
             {"label": "base_url", "value": "https://x.test"},
             {"label": "token", "value": "x" * (1_048_577)},
         ],
         "raw string payload " + probe,
         [{"label": "token", "value": ["a", "b"]}],
-        [{"label": "service", "value": "s"}, {"label": probe, "value": "x"}],
+        [{"label": probe, "value": "x"}],
     ]
     for payload in bad_payloads:
         with pytest.raises(ValidationError) as excinfo:
@@ -868,7 +860,6 @@ def test_deposit_validation_errors_never_echo_user_fields(tmp_path: Path) -> Non
         issued.ticket,
         source_ip=AUTH_IP,
         payload=[
-            {"label": "service", "value": "s"},
             {"label": "base_url", "value": "https://x.test"},
             {"label": "token", "value": probe},
         ],
@@ -910,7 +901,7 @@ def test_scope_removal_eagerly_invalidates_pending_deposits_in_same_tx(tmp_path:
         source_ip=AUTH_IP,
         entry_type="api_key_or_token",
         metadata={"name": "Pending Create"},
-        fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+        fields=[{"label": "base_url"}, {"label": "token"}],
     )
     row = _deposit_row(vault, rotate_ticket.ticket)
     assert row["consumed_at"] is None and row["outcome"] is None
@@ -936,7 +927,6 @@ def test_scope_removal_eagerly_invalidates_pending_deposits_in_same_tx(tmp_path:
         create_ticket.ticket,
         source_ip=AUTH_IP,
         payload=[
-            {"label": "service", "value": "s"},
             {"label": "base_url", "value": "https://x.test"},
             {"label": "token", "value": NEW_CREATED},
         ],
@@ -1012,7 +1002,7 @@ def test_token_revocation_eagerly_invalidates_all_pending_deposits(tmp_path: Pat
         source_ip=AUTH_IP,
         entry_type="api_key_or_token",
         metadata={"name": "Never Created"},
-        fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+        fields=[{"label": "base_url"}, {"label": "token"}],
     )
     vault.revoke_token(token.id)
     for item in (first, second):
@@ -1026,7 +1016,6 @@ def test_token_revocation_eagerly_invalidates_all_pending_deposits(tmp_path: Pat
             second.ticket,
             source_ip=AUTH_IP,
             payload=[
-                {"label": "service", "value": "s"},
                 {"label": "base_url", "value": "https://x.test"},
                 {"label": "token", "value": NEW_CREATED},
             ],
@@ -1125,6 +1114,7 @@ def test_restore_prior_backup_without_invalidations_table_never_revives_tickets(
     dump.pop("deposit_invalidations", None)
     for row in dump["agent_tokens"]:
         row.pop("client_name")
+        row.pop("expires_at")
     keyring = Keyring.load(src_path)
     assert vault._db_key is not None
     payload = {"schema_version": 4, "tables": dump}
@@ -1790,7 +1780,7 @@ def test_real_mcp_scoped_positive_lifecycle_and_no_secret_disclosure(tmp_path: P
                 {
                     "entry_type": "api_key_or_token",
                     "metadata": {"name": "MCP Created", "description": "via MCP"},
-                    "fields": ["service", "base_url", "token"],
+                    "fields": ["base_url", "token"],
                 },
             )
             assert not created.is_error, tool_text(created)
@@ -1807,7 +1797,6 @@ def test_real_mcp_scoped_positive_lifecycle_and_no_secret_disclosure(tmp_path: P
                     ticket_path,
                     json={
                         "fields": [
-                            {"label": "service", "value": "Example API"},
                             {"label": "base_url", "value": "https://api.example.test"},
                             {"label": "token", "value": NEW_CREATED},
                         ]
@@ -1820,7 +1809,6 @@ def test_real_mcp_scoped_positive_lifecycle_and_no_secret_disclosure(tmp_path: P
                     ticket_path,
                     json={
                         "fields": [
-                            {"label": "service", "value": "Example API"},
                             {"label": "base_url", "value": "https://api.example.test"},
                             {"label": "token", "value": NEW_CREATED},
                         ]
@@ -1837,7 +1825,6 @@ def test_real_mcp_scoped_positive_lifecycle_and_no_secret_disclosure(tmp_path: P
                     ticket_path,
                     json={
                         "fields": [
-                            {"label": "service", "value": "Example API"},
                             {"label": "base_url", "value": "https://api.example.test"},
                             {"label": "token", "value": NEW_CREATED},
                         ]
@@ -1971,7 +1958,7 @@ def test_real_mcp_default_off_grants_deny_all_four_tools(tmp_path: Path) -> None
                     {
                         "entry_type": "api_key_or_token",
                         "metadata": {"name": "Nope"},
-                        "fields": ["service", "base_url", "token"],
+                        "fields": ["base_url", "token"],
                     },
                 ),
                 (
@@ -2032,7 +2019,7 @@ def test_real_mcp_grants_are_independent_and_revocation_denies_immediately(tmp_p
                     {
                         "entry_type": "api_key_or_token",
                         "metadata": {"name": "No"},
-                        "fields": ["service", "base_url", "token"],
+                        "fields": ["base_url", "token"],
                     },
                 ),
                 (
@@ -2177,7 +2164,7 @@ def test_schema_3_database_migrates_to_4(tmp_path: Path) -> None:
     reopened = Vault(db_path)
     reopened.unlock(PASSWORD)
     db = reopened._require_unlocked()
-    assert db.schema_version == 7
+    assert db.schema_version == 8
     tables = {
         r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type='table'")
     }
@@ -2206,12 +2193,12 @@ def test_schema_3_database_migrates_to_4(tmp_path: Path) -> None:
             source_ip=AUTH_IP,
         )
     # Re-running migrations is idempotent.
-    assert run_migrations(db.conn) == 7
+    assert run_migrations(db.conn) == 8
     reopened.lock()
 
     # Direct Database open also runs the migration.
     directly = Database(db_path, db_key)
-    assert directly.schema_version == 7
+    assert directly.schema_version == 8
     directly.close()
 
 
@@ -2236,13 +2223,12 @@ def test_backup_restore_roundtrip_preserves_grants_deposits_and_requests(tmp_pat
         source_ip=AUTH_IP,
         entry_type="api_key_or_token",
         metadata={"name": "Backup Created"},
-        fields=[{"label": "service"}, {"label": "base_url"}, {"label": "token"}],
+        fields=[{"label": "base_url"}, {"label": "token"}],
     )
     created = svc.redeem_deposit(
         issued.ticket,
         source_ip=AUTH_IP,
         payload=[
-            {"label": "service", "value": "Example API"},
             {"label": "base_url", "value": "https://api.example.test"},
             {"label": "token", "value": NEW_CREATED},
         ],
@@ -2344,6 +2330,7 @@ def test_backup_restore_still_works_with_tickets_for_unknown_prefixes(tmp_path: 
     dump = {name: dump[name] for name in old_tables if name in dump}
     for row in dump["agent_tokens"]:
         row.pop("client_name")
+        row.pop("expires_at")
     payload = {"schema_version": 3, "tables": dump}
     plaintext = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     ciphertext = crypto.encrypt(db_key, plaintext, BACKUP_AAD)
@@ -2360,7 +2347,7 @@ def test_backup_restore_still_works_with_tickets_for_unknown_prefixes(tmp_path: 
     Vault.restore_backup(data, target, password=PASSWORD)
     restored = Vault(target)
     restored.unlock(PASSWORD)
-    assert restored._require_unlocked().schema_version == 7
+    assert restored._require_unlocked().schema_version == 8
     assert [e.name for e in restored.list_entries()] == ["EXAMPLE_API"]
     assert restored.list_tokens()[0].grants == {scope: False for scope in SCOPES}
     restored.lock()
@@ -2378,10 +2365,10 @@ def test_service_helpers_validate_scopes_and_grant_revocation_does_not_delete_ro
         service.set_grants(token.id, {"unknown": True})
     with pytest.raises(NotFoundError):
         service.set_grants("no-such-token", {"create_entry": True})
-    assert service.token_has_scope(vault.authenticate_token(raw), SCOPE_CREATE_ENTRY)
-    assert not service.token_has_scope(vault.authenticate_token(raw), SCOPE_ROTATE_SECRET)
-    with pytest.raises(GrantDeniedError):
-        service.require_scope(vault.authenticate_token(raw), SCOPE_ROTATE_SECRET)
+    with db.use() as conn:
+        assert live_token(conn, token.id, SCOPE_CREATE_ENTRY).name == vault.verify_token(raw).name
+        with pytest.raises(GrantDeniedError):
+            live_token(conn, token.id, SCOPE_ROTATE_SECRET)
     revoked = service.revoke_all(token.id)
     assert revoked == {scope: False for scope in SCOPES}
     assert db.query_one(

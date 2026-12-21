@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<a class="back-link" href="/settings/retired"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Retired entries</a>
+<div class="title-row"><h1>Delete “{{ entry.name }}” for good?</h1></div>
+<p class="subtitle">Retired <b>{{ entry.updated_at|friendly }}</b></p>
+<section class="fact-card danger-card">
+  <dl class="fact-list">
+    <dt>Gone now</dt><dd>The secret, its older versions and all its details.</dd>
+    <dt>Not gone</dt><dd>{% if has_backups %}Backups made before today still hold this entry. {% else %}A backup file you downloaded before today still holds this entry. {% endif %}Activity keeps its name.</dd>
+    <dt>Cannot</dt><dd>You cannot bring it back.</dd>
+  </dl>
+  <form method="post" action="/api/v1/entries/{{ entry.id }}/delete" class="form-stack api-form" id="delete-entry-form"
+        data-api-endpoint="/api/v1/entries/{{ entry.id }}/delete" data-api-method="POST" data-message="#delete-message" data-then="/settings/retired?notice=deleted_for_good">
+    <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+    <div class="field"><label for="confirm_name">Type the entry name to confirm</label>
+      <input id="confirm_name" name="confirm_name" type="text" autocomplete="off" required aria-describedby="delete-help"></div>
+    <p class="hint" id="delete-help">The hub asks for your password again.</p>
+    <p id="delete-message" class="form-error" role="alert"></p>
+    <div class="button-row">
+      <button type="submit" class="btn btn-danger"><span class="mdi mdi-delete-outline" aria-hidden="true"></span>Delete for good</button>
+      <a class="btn btn-primary" href="/settings/retired">Cancel</a>
+    </div>
+  </form>
+  <noscript><p class="hint">This step needs JavaScript, because the hub must ask for your password again.</p></noscript>
+</section>
+{% endblock %}

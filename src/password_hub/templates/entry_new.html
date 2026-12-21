@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+{% import "disclosures.html" as disclosures %}
+{% from "parts.html" import custom_row, tool_mark %}
+{% macro upload(t, f) %}
+<label class="file-label" for="file-{{ t.name }}-{{ f.label }}">Or choose a file</label>
+<input id="file-{{ t.name }}-{{ f.label }}" type="file" name="file__{{ t.name }}__{{ f.label }}">
+{% endmacro %}
+{% macro type_field(t, f) %}
+{% set key = t.name ~ '-' ~ f.label %}
+{% set may_upload = f.label in ('file', 'private_key', 'codes', 'note') %}
+<div class="field" data-field="{{ f.label }}">
+  <label for="fld-{{ key }}">{{ f.title }}{% if f.kind == 'plain' %} <span class="pill pill-quiet">not secret</span>{% endif %}</label>
+  {% if f.kind == 'secret' %}
+  <div class="with-action">
+    <textarea id="fld-{{ key }}" name="field__{{ t.name }}__{{ f.label }}" rows="{{ 4 if may_upload else 1 }}" autocomplete="off" spellcheck="false" aria-describedby="hint-{{ key }}"{% if f.required and not may_upload %} required{% endif %}></textarea>
+    {% if f.generate %}<button type="button" class="btn btn-secondary generate-btn" data-generate-target="#fld-{{ key }}">Make one</button>{% endif %}
+  </div>
+  {% if may_upload %}{{ upload(t, f) }}{% endif %}
+  {% else %}
+  <input id="fld-{{ key }}" type="text" name="field__{{ t.name }}__{{ f.label }}" value="{{ f.default or '' }}" data-plain-field="true" data-field-label="{{ f.label }}" autocomplete="off" aria-describedby="hint-{{ key }}"{% if f.required %} required{% endif %}>
+  <p class="secret-warning" data-warning-for="{{ key }}" role="status" hidden>This looks like a secret. Agents can read this field. Put the secret in a secret field.</p>
+  {% endif %}
+  <p class="hint" id="hint-{{ key }}">{% if f.label == 'private_key' %}No key yet? Leave it empty. The next page makes a new key for you.{% else %}{{ f.hint }}{% endif %}</p>
+</div>
+{% endmacro %}
+{% block content %}
+{% set selected_type = draft_type or (duplicate.type if duplicate else '') %}
+{% set checked_modes = draft_modes or [] %}
+{% set checked_token_ids = draft_token_ids or [] %}
+{% set text = draft_text or {} %}
+<a class="back-link" href="{{ '/entries/' ~ duplicate.source_id if duplicate else '/entries' }}"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>{{ duplicate.source_name if duplicate else 'Entries' }}</a>
+<div class="title-row"><h1>{% if duplicate %}Duplicate structure{% else %}Add an entry{% endif %}</h1><a class="help-link" href="/help#entries-fields-and-modes" aria-label="Help: entry types, fields and use modes"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></div>
+<p class="subtitle">4 short steps · no tool can use it until you say so</p>
+{% if duplicate %}
+<div class="alert alert-info" role="status">
+  <span class="mdi mdi-content-copy" aria-hidden="true"></span>
+  <p><strong>Duplicating structure from “{{ duplicate.source_name }}”.</strong> Only the type{% if duplicate.custom_fields %} and the custom field layout{% endif %} are carried over. The source entry is unchanged.</p>
+</div>
+{% else %}
+<details class="real-access ask-agent" id="ask-agent"><summary>Or let an agent prepare it for you</summary>
+  {% set creators = quick_tokens|selectattr('can_create')|list %}
+  <p>The agent prepares the fields. You type the secret yourself through a private link that works one time. Never send secrets in chat.</p>
+  {% if creators %}
+  <p class="hint">Tools that can add entries: {% for t in creators %}{{ t.name }}{% if not t.includes_future %} (can add, but cannot use new entries){% endif %}{{ ', ' if not loop.last }}{% endfor %}.</p>
+  <pre class="mono-value" id="entry-prompt" hidden>Help me prepare a new entry in my private Giljo Agent Password HUB. Ask for the type, name and required non-sensitive details only. Stop if the entry must be owner-only or your token lacks permission to create entries. Explain who will be able to use it and wait for my approval. Use the hub’s create_entry workflow. I will supply the secret privately through a one-time write-only deposit outside chat and logs. Never ask me to paste a secret here. Stop if private input is unavailable. Confirm the result without printing entry data.</pre>
+  <span class="copy-pair"><button class="btn btn-secondary" type="button" data-copy-target="#entry-prompt"><span class="mdi mdi-content-copy" aria-hidden="true"></span>Copy a request for your agent</button><button type="button" class="btn-inspect" data-inspect="#entry-prompt" data-inspect-title="Request for your agent" aria-label="Inspect prompt" title="Inspect prompt"><span class="mdi mdi-eye-outline" aria-hidden="true"></span></button></span>
+  {% else %}
+  <p>No connected tool can add entries yet. Open a tool, choose Change under “What it may do”, and turn on “Create entries”.</p>
+  <a class="btn btn-secondary" href="/tokens">Connected tools</a>
+  {% endif %}
+</details>
+{% endif %}
+{% if error %}
+<div class="alert alert-error" role="alert">{{ error }} For your safety the hub does not show the values from step 3 again. Type them again.</div>
+{% endif %}
+<form method="post" enctype="multipart/form-data" action="/entries" id="entry-form" class="add-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if duplicate or draft_is_duplicate %}
+  <input type="hidden" name="duplicate_draft" value="1">
+  {% endif %}
+
+  <section class="fact-card" aria-labelledby="step-type">
+    <h2 id="step-type"><span class="step">1</span>What is it?</h2>
+    <p class="fact-line">You cannot change the type later.</p>
+    <div class="fact-body">
+      <div class="field" id="type-choice">
+        <label for="entry_type">Type</label>
+        <select id="entry_type" name="entry_type" required>
+          <option value="">Choose a type first</option>
+          {% for t in catalog %}
+          <option value="{{ t.name }}" {% if selected_type == t.name %}selected{% endif %}>{{ t.display_name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="type-tiles" id="type-tiles" role="group" aria-labelledby="step-type" hidden>
+        {% for t in catalog %}
+        <button type="button" data-type-tile="{{ t.name }}" aria-pressed="false"><span class="mdi mdi-{{ type_icons.get(t.name, 'dots-horizontal') }}" aria-hidden="true"></span>{{ t.display_name }}</button>
+        {% endfor %}
+      </div>
+      <p id="type-guidance" class="hint" aria-live="polite">{% if duplicate %}{{ spec_guidance }}{% endif %}</p>
+    </div>
+  </section>
+
+  <section class="fact-card" aria-labelledby="step-name">
+    <h2 id="step-name"><span class="step">2</span>Its name</h2>
+    <p class="fact-line">Agents find the entry by its name and description.</p>
+    <div class="fact-body">
+      <div class="field"><label for="name">Name</label><input id="name" name="name" type="text" value="{{ text.name or '' }}" autocomplete="off" required></div>
+      {% call disclosures.disclosure("disc-entry-details", "Add a description or other names", force_open=error, persist=True) %}
+      <div class="form-stack">
+      <div class="field"><label for="description">Description</label>
+        <textarea id="description" name="description" rows="2">{{ text.description or '' }}</textarea>
+        <p class="hint">What is it for? Put no secret here.</p></div>
+      <div class="field"><label for="aliases">Other names</label>
+        <textarea id="aliases" name="aliases" rows="2">{{ text.aliases or '' }}</textarea>
+        <p class="hint">One on each line. Agents can find the entry by these names.</p></div>
+      <div class="field"><label for="usage_notes">Notes for agents</label>
+        <textarea id="usage_notes" name="usage_notes" rows="2">{{ text.usage_notes or '' }}</textarea>
+        <p class="hint">Advice only. Notes are never a permission. Step 4 decides who can use the entry.</p></div>
+      <div class="field"><label for="environment">Where it is used</label>
+        <select id="environment" name="environment">
+          <option value="">Not set</option>
+          {% for env in environments %}
+          <option value="{{ env }}" {% if text.environment == env %}selected{% endif %}>{{ env }}</option>
+          {% endfor %}
+        </select>
+        <p class="hint">A label for you, for example the live system (production) or a test system.</p></div>
+      </div>
+      {% endcall %}
+    </div>
+  </section>
+
+  <section class="fact-card" aria-labelledby="step-secret">
+    <h2 id="step-secret"><span class="step">3</span>The secret</h2>
+    <p class="fact-line">Agents can read the fields marked “not secret”.</p>
+    <div class="fact-body">
+    <p class="hint" id="no-type-yet">Choose a type in step 1 first.</p>
+    {% for t in catalog %}
+    <fieldset class="type-section fields-section" data-type="{{ t.name }}" hidden>
+      <legend class="visually-hidden">{{ t.display_name }} fields</legend>
+      {% for f in t.fields if f.required %}{{ type_field(t, f) }}{% endfor %}
+      {% set custom_rows = [] %}
+      {% if draft_custom and draft_type == t.name %}{% set custom_rows = draft_custom %}
+      {% elif duplicate and duplicate.type == t.name %}{% set custom_rows = duplicate.custom_fields %}{% endif %}
+      <div{% if t.name == 'other' %} id="custom-fields"{% endif %} class="custom-fields">
+        {% for row in custom_rows %}{{ custom_row(row.label, row.kind, row.description) }}{% endfor %}
+        {% if t.name == 'other' and not custom_rows %}{{ custom_row() }}{% endif %}
+        <button type="button" class="btn-quiet" data-add-custom-row>Add one more field</button>
+      </div>
+      <details class="real-access more-fields"{% if error %} open{% endif %}><summary>More fields (optional)</summary>
+        <div class="form-stack">
+        {% for f in t.fields if not f.required %}{{ type_field(t, f) }}{% endfor %}
+        {% for f in t.fields %}
+        <div class="field"><label for="desc-{{ t.name }}-{{ f.label }}">Description of “{{ f.title }}” for agents</label>
+          <input id="desc-{{ t.name }}-{{ f.label }}" type="text" name="desc__{{ t.name }}__{{ f.label }}" value="{{ f.description or '' }}"></div>
+        {% endfor %}
+        </div>
+      </details>
+    </fieldset>
+    {% endfor %}
+    </div>
+  </section>
+
+  <section class="fact-card" id="step-access" aria-labelledby="step-who">
+    <h2 id="step-who"><span class="step">4</span>Who can use it</h2>
+    <p class="fact-line">You can change this at any time.</p>
+    <div class="fact-body">
+      {% set who = draft_who or 'none' %}
+      <label class="choice"><input type="radio" name="who" value="none" {% if who == 'none' %}checked{% endif %}><span><strong>No tools</strong><small>No connected tool can use this entry. Safest start.</small></span></label>
+      <label class="choice"><input type="radio" name="who" value="all" {% if who == 'all' %}checked{% endif %}><span><strong>All tools</strong> <span class="pill pill-orange">Risky</span><small>Each tool that can use all entries, and each one you connect later.</small></span></label>
+      <label class="choice"><input type="radio" name="who" value="chosen" {% if who == 'chosen' %}checked{% endif %}><span><strong>Chosen tools</strong><small>Tick each tool that can use this entry.</small></span></label>
+      <p class="hint" id="owner-type-note" hidden>This type is for you only. No tool can ever use it.</p>
+      <div class="pick-list" id="entry-tokens" role="group" aria-label="Connected tools">
+        {% for tool in tools %}
+        <label class="pick-row"><input type="checkbox" name="allowed_token_ids" value="{{ tool.id }}" {% if tool.id in checked_token_ids %}checked{% endif %}>
+          {{ tool_mark(tool) }}<span><strong>{{ tool.name }}</strong><small>{{ tool.client or 'Connected tool' }}{% if tool.state == 'expired' %} · ended{% endif %}{% if tool.blocked %} · A tick also adds this entry to the list of this tool.{% endif %}</small></span></label>
+        {% else %}
+        <p class="hint pick-empty">No tools connected yet. Save the entry with “No tools”, then <a href="/tokens">connect a tool</a>.</p>
+        {% endfor %}
+      </div>
+      <div id="how-used">
+        <h3 class="fact-sub">How they use it</h3>
+        <label class="choice"><input type="checkbox" name="modes" value="hub" data-mode="hub" {% if 'hub' in checked_modes %}checked{% endif %}><span><strong>Through the hub</strong><small>The hub does the work. The agent never sees the secret. Safest.</small></span></label>
+        <label class="choice"><input type="checkbox" name="modes" value="fetch" data-mode="fetch" {% if 'fetch' in checked_modes %}checked{% endif %}><span><strong>With a one-time link</strong><small>The agent gets the secret one time, for a program that needs it.</small></span></label>
+        <label class="choice" id="writes-choice"><input type="checkbox" name="allow_writes" value="1" {% if draft_writes %}checked{% endif %}><span><strong>Let agents make changes</strong><small>Off: read only. On: agents can also create, change and delete at this service through the hub.</small></span></label>
+        <div class="access-preview-block" id="access-preview-block">
+          <button type="button" class="btn-quiet" data-preview-access="/entries/preview-access" data-preview-kind="entry" data-preview-target="#access-preview-result" disabled>Check the real access</button>
+          <div id="access-preview-result" class="access-preview" aria-live="polite" hidden></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="button-row form-actions">
+    <button type="submit" class="btn btn-primary"><span class="mdi mdi-check" aria-hidden="true"></span>Save entry</button>
+    <a class="btn btn-secondary" href="{{ '/entries/' ~ duplicate.source_id if duplicate else '/entries' }}">Cancel</a>
+  </div>
+</form>
+<div hidden id="entry-types-data">{{ catalog|tojson }}</div>
+<div hidden id="entry-form-state">{{ {"is_edit": false, "entry_type": selected_type, "draft": draft_type is not none or duplicate is not none}|tojson }}</div>
+{% endblock %}

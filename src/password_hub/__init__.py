@@ -1,4 +1,4 @@
-"""GiljoAI Agent Password Hub core library."""
+"""Giljo Agent Password HUB core library."""
 
 from .api_call import ApiCallEngine
 from .errors import (

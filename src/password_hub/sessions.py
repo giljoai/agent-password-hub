@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .db import Database
-from .errors import AuthError, ValidationError
+from .errors import AuthError, HubError, HubLockedError, ValidationError, VaultDiskError
 from .vault import Vault
 
 SESSION_TOKEN_BYTES = 32
@@ -59,6 +60,12 @@ class SessionCredentials:
     record: SessionRecord
 
 
+@dataclass
+class _Known:
+    csrf_hash: str
+    record: SessionRecord
+
+
 class SessionService:
     """Create, verify and revoke owner sessions bound to Vault.session_epoch."""
 
@@ -78,6 +85,10 @@ class SessionService:
         self.idle_timeout_seconds = idle_timeout_seconds
         self.reauth_max_age_seconds = reauth_max_age_seconds
         self._clock = clock or _utc_now
+        # Every session that can be valid: an open of the vault ends all earlier ones, so
+        # each was made here. One that is missing here is over, also if its row is not
+        # deleted yet. The last use is newer than in the row if the disk could not take it.
+        self._known: dict[str, _Known] = {}
 
     def _db(self) -> Database:
         return self._vault._require_unlocked()
@@ -93,6 +104,13 @@ class SessionService:
             reauth_at=row["reauth_at"],
             session_epoch=int(row["session_epoch"]),
         )
+
+    def sign_in(self, password: str) -> SessionCredentials:
+        """Check the password and create the session, both on the same vault object.
+
+        If a restore replaces the vault in between, this one is locked for good.
+        """
+        return self.create(session_epoch=self._vault.unlock(password))
 
     def create(
         self,
@@ -120,53 +138,102 @@ class SessionService:
             reauth_at=now,
             session_epoch=epoch,
         )
+        for key, known in list(self._known.items()):
+            if known.record.session_epoch != self._vault.session_epoch:
+                self._known.pop(key, None)
+        self._known[record.session_id_hash] = _Known(_hash_secret(raw_csrf), record)
         return SessionCredentials(
             session_token=raw_session, csrf_token=raw_csrf, record=record
         )
 
+    def recall(self, session_token: str | None, csrf_token: str | None = None) -> None:
+        """Check a session, and the CSRF token if given, without the database.
+
+        For Lock and the sign-in page, which must answer at once while the database is
+        busy. Raises like ``verify``.
+        """
+        self._db()
+        known = self._known.get(_hash_secret(session_token or ""))
+        if known is None:
+            raise AuthError("Invalid session")
+        idle = self._now() - _parse_iso(known.record.last_seen_at)
+        if known.record.session_epoch != self._vault.session_epoch or idle > timedelta(
+            seconds=self.idle_timeout_seconds
+        ):
+            raise AuthError("Session expired")
+        if csrf_token is not None and not hmac.compare_digest(
+            known.csrf_hash, _hash_secret(csrf_token)
+        ):
+            raise HubError("CSRF check failed", code="CSRF_FAILED")
+
+    def bind(self, record: SessionRecord) -> None:
+        """Whatever this request does from here on belongs to this session. After Lock,
+        recovery, restore or logout it is refused, also if it waited and the owner signed
+        in again meanwhile."""
+        key = record.session_id_hash
+        self._vault.belong_to_session(record.session_epoch, lambda: key not in self._known)
+
+    def _remember(self, record: SessionRecord) -> None:
+        if (known := self._known.get(record.session_id_hash)) is not None:
+            known.record = record  # never adds one, so a session that ended stays away
+
     def verify(self, session_token: str, *, touch: bool = True) -> SessionRecord:
         """Verify a session token; raise AuthError when invalid or expired.
 
-        An epoch mismatch invalidates every stored session, because unlock, lock
-        and recovery bump the vault epoch.
+        A session from another epoch is never valid: unlock, lock and recovery bump
+        the vault epoch.
         """
         if not isinstance(session_token, str) or not session_token:
             raise AuthError("Invalid session")
         db = self._db()
         token_hash = _hash_secret(session_token)
+        known = self._known.get(token_hash)
+        if known is None:
+            raise AuthError("Invalid session")  # and a stranger never uses the database
         row = db.query_one(
             "SELECT * FROM owner_sessions WHERE session_id_hash = ?", (token_hash,)
         )
         if row is None:
+            self._known.pop(token_hash, None)
             raise AuthError("Invalid session")
         if int(row["session_epoch"]) != self._vault.session_epoch:
-            self.invalidate_all()
+            # Only this one: a sign-in that a recovery overtook must not end the
+            # sessions that started after it.
+            self._end(token_hash)
             raise AuthError("Session expired")
         now = self._now()
-        last_seen = _parse_iso(row["last_seen_at"])
+        last_seen = _parse_iso(known.record.last_seen_at)
         if now - last_seen > timedelta(seconds=self.idle_timeout_seconds):
-            self._delete_hash(token_hash)
+            self._end(token_hash)
             raise AuthError("Session expired")
         if touch:
             now_iso = _iso(now)
-            with db.transaction() as conn:
+            # On a full disk, memory has the last use. The owner can still read the page.
+            with contextlib.suppress(VaultDiskError), db.transaction() as conn:
                 conn.execute(
                     "UPDATE owner_sessions SET last_seen_at = ? WHERE session_id_hash = ?",
                     (now_iso, token_hash),
                 )
-            return SessionRecord(
-                session_id_hash=token_hash,
-                created_at=row["created_at"],
-                last_seen_at=now_iso,
-                reauth_at=row["reauth_at"],
-                session_epoch=int(row["session_epoch"]),
-            )
+            touched = replace(self._row_to_record(row), last_seen_at=now_iso)
+            self._remember(touched)
+            return touched
         return self._row_to_record(row)
 
     def delete(self, session_token: str) -> None:
         if not isinstance(session_token, str) or not session_token:
             return
-        self._delete_hash(_hash_secret(session_token))
+        token_hash = _hash_secret(session_token)
+        # A full disk cannot keep it alive: a session that memory does not know is over,
+        # and the next open deletes its row.
+        with contextlib.suppress(VaultDiskError):
+            self._delete_hash(token_hash)
+        self._known.pop(token_hash, None)
+
+    def _end(self, token_hash: str) -> None:
+        """Refuse a session that is over, also if its row cannot be deleted now."""
+        self._known.pop(token_hash, None)
+        with contextlib.suppress(VaultDiskError, HubLockedError):
+            self._delete_hash(token_hash)
 
     def _delete_hash(self, token_hash: str) -> None:
         db = self._db()
@@ -174,12 +241,14 @@ class SessionService:
             conn.execute(
                 "DELETE FROM owner_sessions WHERE session_id_hash = ?", (token_hash,)
             )
+        self._known.pop(token_hash, None)
 
     def invalidate_all(self) -> int:
         db = self._db()
         with db.transaction() as conn:
             cur = conn.execute("DELETE FROM owner_sessions")
-            return int(cur.rowcount)
+        self._known.clear()
+        return int(cur.rowcount)
 
     def invalidate_stale(self) -> int:
         db = self._db()
@@ -201,13 +270,9 @@ class SessionService:
                 "WHERE session_id_hash = ?",
                 (now_iso, now_iso, record.session_id_hash),
             )
-        return SessionRecord(
-            session_id_hash=record.session_id_hash,
-            created_at=record.created_at,
-            last_seen_at=now_iso,
-            reauth_at=now_iso,
-            session_epoch=record.session_epoch,
-        )
+        confirmed = replace(record, last_seen_at=now_iso, reauth_at=now_iso)
+        self._remember(confirmed)
+        return confirmed
 
     def requires_reauth(
         self, session_token: str, *, max_age_seconds: int | None = None

@@ -8,6 +8,7 @@ response, and caps the response body with a clear truncation marker.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from typing import Any
@@ -24,10 +25,14 @@ from .errors import (
     RedirectRefusedError,
     ValidationError,
     WritesNotAllowedError,
+    logger,
+    type_and_place,
 )
 from .models import AgentToken, Entry
 from .operations import (
+    RemoteAction,
     all_secret_strings,
+    check_still_allowed,
     check_token_access,
     load_entry_for_operation,
     pick_secret_field,
@@ -37,6 +42,7 @@ from .operations import (
 )
 from .settings import DEFAULT_LIMITS, SettingsService
 from .vault import Vault
+from .workers import AGENTS, OWNER, Workers
 
 DEFAULT_CALL_API_TIMEOUT_SECONDS = DEFAULT_LIMITS["call_api_timeout_seconds"]
 DEFAULT_CALL_API_BODY_LIMIT_BYTES = DEFAULT_LIMITS["call_api_body_limit_bytes"]
@@ -115,38 +121,80 @@ class ApiCallEngine:
         """
         entry: Entry | None = None
         field_label: str | None = None
-        try:
+        action = RemoteAction()
+        workers = AGENTS if token is not None else OWNER
+
+        def prepare() -> tuple[Entry, str, float, int]:
+            nonlocal entry, field_label  # a failure is recorded with what is known
             entry = load_entry_for_operation(self._vault, entry_ref, token=token)
             check_token_access(self._vault, token, entry)
-            field_obj = pick_secret_field(entry, field)
-            field_label = field_obj.label
+            field_label = pick_secret_field(entry, field).label
+            return entry, field_label, self._timeout_seconds(), self._body_limit()
+
+        try:
+            found, label, timeout, limit = await workers.finish(prepare)
             result = await self._execute(
-                entry,
-                field_obj.label,
+                found,
+                label,
                 method=method,
                 path=path,
                 query=query,
                 headers=headers,
                 body=body,
                 client=client,
+                action=action,
+                timeout=timeout,
+                limit=limit,
+                token=token,
+                workers=workers,
             )
+        except asyncio.CancelledError:
+            with action.recording_cancelled():
+                await workers.finish(
+                    self._record_use, entry, field_label, token, source_address, "error"
+                )
+            raise
         except HubError as exc:
-            self._record(entry, field_label, token, source_address, "denied" if exc.code in {
+            outcome = "denied" if exc.code in {
                 "WRITES_NOT_ALLOWED",
                 "HEADER_OVERRIDE_REFUSED",
                 "HUB_MODE_NOT_ALLOWED",
-            } else "error")
+            } else "error"
+            with action.recording():
+                await workers.finish(
+                    self._record, entry, field_label, token, source_address, outcome
+                )
             raise
-        except Exception as exc:  # pragma: no cover - defensive
-            self._record(entry, field_label, token, source_address, "error")
+        except Exception as exc:
+            logger.error("Unexpected error in call_api: %s", type_and_place(exc))
+            with action.recording():
+                await workers.finish(
+                    self._record, entry, field_label, token, source_address, "error"
+                )
             raise OperationFailedError("API call failed") from exc
-        self._record(entry, field_label, token, source_address, "ok")
-        assert entry is not None
-        self._vault._get_tokens().record_use(token.id, entry_id=entry.id) if token else None
-        self._vault._get_entries().mark_used(
-            entry.id, token_id=token.id if token else None
-        )
+        with action.recording():
+            await workers.finish(
+                self._record_use, entry, field_label, token, source_address, "ok"
+            )
         return result
+
+    def _record_use(
+        self,
+        entry: Entry | None,
+        field_label: str | None,
+        token: AgentToken | None,
+        source_address: str | None,
+        outcome: str,
+    ) -> None:
+        with self._vault.change():
+            self._record(entry, field_label, token, source_address, outcome)
+            if entry is None:
+                return
+            if token:
+                self._vault._get_tokens().record_use(token.id, entry_id=entry.id)
+            self._vault._get_entries().mark_used(
+                entry.id, token_id=token.id if token else None
+            )
 
     def _record(
         self,
@@ -178,6 +226,11 @@ class ApiCallEngine:
         headers: dict[str, str] | None,
         body: str | bytes | dict[str, Any] | list[Any] | None,
         client: httpx.AsyncClient | None,
+        action: RemoteAction,
+        timeout: float,
+        limit: int,
+        token: AgentToken | None,
+        workers: Workers,
     ) -> dict[str, Any]:
         if body is not None and not isinstance(body, (str, bytes, dict, list)):
             raise ValidationError("Body must be text, a JSON object or a JSON array")
@@ -292,8 +345,6 @@ class ApiCallEngine:
                 redaction_values.append(quote(candidate, safe=""))
                 redaction_values.append(quote_plus(candidate))
         secrets = [value for value in redaction_values if value]
-        timeout = self._timeout_seconds()
-        limit = self._body_limit()
 
         own_client = client is None
         if client is None:
@@ -304,7 +355,9 @@ class ApiCallEngine:
             )
         try:
             assert client is not None
+            await workers.finish(check_still_allowed, self._vault, token)
             try:
+                action.sent = True
                 async with client.stream(
                     method_upper,
                     url,
@@ -313,6 +366,7 @@ class ApiCallEngine:
                     timeout=httpx.Timeout(timeout),
                     follow_redirects=False,
                 ) as response:
+                    action.finished = True
                     if 300 <= response.status_code < 400:
                         raise RedirectRefusedError("Redirects are not followed")
                     filtered: dict[str, str] = {}
@@ -354,8 +408,12 @@ class ApiCallEngine:
             except HubError:
                 raise
             except httpx.TimeoutException as exc:
+                if isinstance(exc, httpx.ConnectTimeout):
+                    action.sent = False
                 raise OperationTimeoutError("API call timed out") from exc
             except httpx.HTTPError as exc:
+                if isinstance(exc, httpx.ConnectError):
+                    action.sent = False
                 raise OperationFailedError("API call failed") from exc
         finally:
             if own_client:

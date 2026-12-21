@@ -240,7 +240,7 @@ def test_legacy_restore_preserves_scopes_grants_and_mcp_decisions(tmp_path: Path
     app = create_full_app(vault=restored, config=_app_config(target))
     try:
         after = snapshot_scope_and_grant_rows(target, fixture.db_key)
-        assert after == {**before, "schema_version": 7}
+        assert after == {**before, "schema_version": 8}
         tokens = {token.id: token for token in restored.list_tokens()}
         for token_key, token_id in fixture.token_ids.items():
             token = tokens[token_id]
@@ -561,9 +561,10 @@ def browser() -> Iterator[Browser]:
 def _setup_and_sign_in(page: Page, base: str) -> None:
     page.goto(base + "/setup")
     page.fill("#password", PASSWORD)
-    page.check("input[name='confirm_recovery_key_stored']")
+    page.fill("#password_again", PASSWORD)
     page.click("button[type='submit']")
-    page.click("text=Continue to sign in")
+    page.check("#recovery-key-stored")
+    page.click("text=Finish and sign in")
     page.fill("#password", PASSWORD)
     page.click("button[type='submit']")
     page.wait_for_url("**/entries")
@@ -636,7 +637,7 @@ def test_settings_status_is_evidence_based_and_keyfile_wording_is_accurate(
         assert re.search(r"no .*backup|not yet|none", backup_before.lower()), backup_before
 
         startup = _element_text(html, "startup-status")
-        assert "starts locked" in startup.lower(), startup
+        assert "stayed locked because automatic opening was off" in startup, startup
 
         # A real generated backup records the activity timestamp only; the page
         # must say the hub only knows generation, not browser save or verify.
@@ -653,8 +654,8 @@ def test_settings_status_is_evidence_based_and_keyfile_wording_is_accurate(
         assert "browser saved the file" in backup_section
         assert "verify the saved copy privately" in backup_section
 
-        # Enable key-file unlock: startup status must still say locked after a
-        # restart, and the misleading automatic-unlock explanation must be gone.
+        # Turn automatic opening on: the page must say what a restart does, that it
+        # signs nobody in, and that this saved path is not the startup path.
         saved = client.post(
             "/settings",
             data={
@@ -671,10 +672,12 @@ def test_settings_status_is_evidence_based_and_keyfile_wording_is_accurate(
         assert saved.status_code == 303, saved.text
         html_keyfile = client.get("/settings").text
         startup_enabled = _element_text(html_keyfile, "startup-status")
-        assert "starts locked" in startup_enabled.lower(), startup_enabled
-        lowered = html_keyfile.lower()
-        assert "unlocks the vault on restart" not in lowered
-        assert "unlock the vault on restart without the owner password" not in lowered
+        assert "stayed locked" in startup_enabled, startup_enabled
+        assert "opens the vault by itself each time it starts" in html_keyfile
+        assert "the website always asks for the owner password" in html_keyfile
+        assert "a restart opens the vault again while the key file is on" in html_keyfile
+        assert "so the hub reads no key file at startup" in html_keyfile
+        assert "never automatic" not in html_keyfile
     finally:
         client.close()
 
@@ -761,10 +764,9 @@ def test_six_maintenance_prompts_copy_safe_static_text(
 
         page.goto(base + "/settings")
         page.wait_for_load_state("load")
+        page.goto(base + "/settings#prompts")
         section = page.locator("#disc-settings-prompts")
-        expect(section).to_have_count(1)
-        if section.get_attribute("open") is None:
-            section.locator("summary").first.click()
+        expect(section).to_be_visible()
         selector = page.locator("#maintenance-select")
         expect(selector).to_be_enabled(timeout=5000)
         options = selector.locator("option")
@@ -871,7 +873,11 @@ def test_six_maintenance_prompts_copy_safe_static_text(
         restart_prompt = normalized["Restart"]
         assert "locked" in restart_prompt
         assert "key file" in restart_prompt or "key-file" in restart_prompt
+        assert "signs out every browser" in restart_prompt
+        assert "a key file never signs anyone in" in restart_prompt
         upgrade_prompt = normalized["Upgrade"]
+        assert "a schema migration can run at start, before the owner signs in" in upgrade_prompt
+        assert "do not start the new version before the backup is verified" in upgrade_prompt
         assert "backup" in upgrade_prompt and "verify" in upgrade_prompt
         assert "unlock" in upgrade_prompt or "migration" in upgrade_prompt
         rollback_prompt = normalized["Rollback"]
@@ -900,10 +906,8 @@ def test_restore_form_sends_confirmation_payload_and_shows_feedback(
     context, page = _new_page(browser)
     try:
         _setup_and_sign_in(page, base)
-        page.goto(base + "/settings")
-        backup_panel = page.locator("#disc-settings-backup")
-        if backup_panel.get_attribute("open") is None:
-            backup_panel.locator("summary").first.click()
+        page.goto(base + "/settings#backup")
+        expect(page.locator("#disc-settings-backup")).to_be_visible()
         restore_form = page.locator("#restore-form")
         label_text = restore_form.locator("label.checkbox").inner_text().lower()
         assert "replace" in label_text, label_text
@@ -918,9 +922,9 @@ def test_restore_form_sends_confirmation_payload_and_shows_feedback(
             request = route.request
             captured["headers"] = request.headers
             captured["body"] = request.post_data_buffer or b""
-            if backup_panel.get_attribute("open") is not None:
-                backup_panel.locator("summary").first.click()
-            expect(backup_panel).not_to_have_attribute("open", "")
+            # The owner moves to another topic while the hub checks the file.
+            page.evaluate("() => { location.hash = '#tls'; }")
+            expect(page.locator("#backup")).to_be_hidden()
             route.fulfill(
                 status=400,
                 json={
@@ -947,7 +951,7 @@ def test_restore_form_sends_confirmation_payload_and_shows_feedback(
         feedback = page.locator("#restore-message")
         expect(feedback).to_have_text("Synthetic restore rejection")
         expect(feedback).to_be_visible()
-        expect(backup_panel).to_have_attribute("open", "")
+        expect(page.locator("#backup")).to_be_visible()  # the answer brings its topic back
         headers = {str(k).lower(): v for k, v in captured["headers"].items()}
         assert headers.get("x-backup-confirm") == "1"
         assert headers.get("x-csrf-token")
@@ -1373,7 +1377,7 @@ def test_verify_backup_accepts_current_and_legacy_and_rejects_wrong_keys(
     result = verify_backup(data, password=PASSWORD)
     assert result["verified"] is True
     assert result["outer_metadata_authenticated"] is True
-    assert result["schema_version"] == 7
+    assert result["schema_version"] == 8
     assert isinstance(result["tables"], dict) and "entries" in result["tables"]
     assert result["tables"]["entries"] >= 1
     by_recovery = verify_backup(data, recovery_key=current["recovery"])
@@ -1593,15 +1597,15 @@ def test_restore_rejects_malformed_header_schema_and_relational_payloads(
 
     # Invalid authenticated schema versions and outer/payload mismatch.
     newer_doc = json.loads(json.dumps(doc))
-    newer_doc["schema_version"] = 8
+    newer_doc["schema_version"] = 9
     newer_payload = json.loads(json.dumps(payload))
-    newer_payload["schema_version"] = 8
+    newer_payload["schema_version"] = 9
     # Recompute the outer digest for a self-consistent newer header.
     if "outer_digest" in payload:
         meta = {
             "format": newer_doc["format"],
             "version": newer_doc["version"],
-            "schema_version": 8,
+            "schema_version": 9,
             "envelopes": newer_doc["envelopes"],
         }
         newer_payload["outer_digest"] = hashlib.sha256(
@@ -2054,7 +2058,7 @@ def test_cli_verify_tty_password_recovery_legacy_and_secret_hygiene(
         replies=[(r"Backup password \(leave blank to use recovery key\):", PASSWORD)],
     )
     assert code == 0, output
-    assert "Backup verified" in output and "schema version 7" in output and "integrity ok" in output
+    assert "Backup verified" in output and "schema version 8" in output and "integrity ok" in output
     assert PASSWORD not in output and ENTRY_SECRET not in output
     assert current["raw_token"] not in output
     assert hashlib.sha256(backup_path.read_bytes()).hexdigest() == digest_before
@@ -2074,7 +2078,7 @@ def test_cli_verify_tty_password_recovery_legacy_and_secret_hygiene(
         ],
     )
     assert code == 0, output
-    assert "Backup verified" in output and "schema version 7" in output
+    assert "Backup verified" in output and "schema version 8" in output
     assert current["recovery"] not in output and PASSWORD not in output
     assert ENTRY_SECRET not in output
 

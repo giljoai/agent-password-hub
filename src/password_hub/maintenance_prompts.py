@@ -59,7 +59,7 @@ use its Python runtime."""
 
 
 def _backup_prompt() -> str:
-    return f"""Back up the GiljoAI Agent Password Hub.
+    return f"""Back up the Giljo Agent Password HUB (APH).
 
 Goal: a fresh encrypted backup file, saved outside the hub, and privately
 verified before anyone relies on it.
@@ -69,27 +69,34 @@ verified before anyone relies on it.
 Steps:
 
 1. Ask the owner which LAN install to back up and confirm the Compose project,
-   hub service and data volume.
-2. Create the backup from the owner website: the owner signs in, opens
+   hub service and data volume. Ask if automatic backup is on. If it is, the
+   owner opens Settings, "Backup and restore", checks the last good automatic
+   backup and the folder state, and can choose "Back up now". The newest
+   .gphbackup file in the backup folder is then the file to verify in step 4.
+   Never delete, rename or edit files in that folder, and never confirm a
+   different folder for the owner.
+2. Otherwise, create the backup from the owner website: the owner signs in, opens
    Settings, "Backup and restore", and chooses "Download encrypted backup".
-   The result is one encrypted file (password-hub-backup.gphbackup) holding
+   The result is one encrypted file (giljo-aph-backup.gphbackup) holding
    the vault data, schema version and key envelopes. The hub records the
    generation on its Activity page; it cannot know whether the browser saved
    the file, so confirm the file exists where the download went.
-3. Move the file to owner-chosen storage outside the hub host. Do not leave
+3. Copy the file to owner-chosen storage outside the hub host. Do not leave
    the only copy on the same machine as the vault.
 4. Verify the saved copy: the owner runs python -m password_hub.backup_cli
-   verify BACKUP. Use the saved file path for BACKUP. The CLI validates a
+   verify BACKUP. It opens with the password or recovery key that was valid
+   when the backup was made. Use the saved file path for BACKUP. The CLI validates a
    temporary encrypted reconstruction without touching the selected vault.
-5. Report to the owner: the backup timestamp from the Activity page, where the
-   file is stored, and the verify result. Never print the password, the
-   recovery key or any vault content.
+5. Remind the owner to keep the password and the recovery key outside the hub
+   and away from the backups. Report the backup timestamp from the Activity
+   page, where the file is stored, and the verify result. Never print the
+   password, the recovery key or any vault content.
 
 {_PRIVATE_CLI}"""
 
 
 def _recovery_prompt() -> str:
-    return f"""Recover the GiljoAI Agent Password Hub from a backup.
+    return f"""Recover the Giljo Agent Password HUB (APH) from a backup.
 
 Goal: prove a backup restores cleanly in isolation, and only then replace
 live data with the owner's explicit approval.
@@ -116,14 +123,17 @@ Steps:
    stop the correct hub service, retain the destination files, and let the
    owner run the private restore with --replace and type REPLACE. Only start
    the hub again after the restore succeeds.
-6. Check health, have the owner open the restored vault privately, and make
+6. If automatic backup is on, the hub saves nothing until the owner checks the
+   backup folder, confirms it in Settings and chooses "Back up now". Never
+   confirm it for the owner.
+7. Check health, have the owner sign in to the restored hub privately, and make
    a fresh verified backup.
 
 {_PRIVATE_CLI}"""
 
 
 def _restart_prompt() -> str:
-    return f"""Restart the GiljoAI Agent Password Hub safely.
+    return f"""Restart the Giljo Agent Password HUB (APH) safely.
 
 Goal: a controlled restart with evidence of why, and no data loss.
 
@@ -139,15 +149,18 @@ Steps:
 3. Restart with docker compose restart hub (or docker compose up -d after a
    compose file change). Never remove volumes, never recreate the data
    directory, never rebuild the database.
-4. The hub starts locked. The owner unlocks it with their password or uses
-   explicit key-file unlock if the deployment has a usable key file.
+4. A restart signs out every browser, so the owner signs in again with the
+   owner password. By default the hub starts locked and agents wait for that
+   sign-in. If the owner turned on automatic opening in Settings, the hub tries
+   to open the vault for agents at start. A key file never signs anyone in.
+   Never read, copy or move it.
 5. Confirm recovery: /healthz answers, the sign-in page loads over verified
    HTTPS, and the owner can sign in. If the hub does not come back, report
    the compose logs to the owner and stop — do not improvise repairs."""
 
 
 def _upgrade_prompt() -> str:
-    return f"""Upgrade the GiljoAI Agent Password Hub to a confirmed version.
+    return f"""Upgrade the Giljo Agent Password HUB (APH) to a confirmed version.
 
 Goal: move to the exact version the owner chose, with a verified backup and a
 recorded rollback point made first.
@@ -159,22 +172,25 @@ Steps:
 1. Confirm the target version with the owner and read its release notes.
    Never pull or build an image blindly, and never substitute a different tag.
 2. Create and privately verify a fresh backup (the backup workflow) before
-   touching the running hub. This backup is the recovery path if the upgrade
-   fails.
+   touching the running hub. Do not start the new version before the backup is
+   verified: a schema migration can run at start, before the owner signs in.
+   This backup is the recovery path if the upgrade fails.
 3. Retain the current image by immutable ID or digest, the exact configuration
    and the verified pre-upgrade backup. Prove the upgrade on a restored
    scratch volume before changing the LAN install.
 4. Use the exact approved candidate image, show the proposed configuration
    diff and stop for approval. Do not fetch an unconfirmed image.
-5. Apply the approved configuration with the same intended volume. The hub
-   starts locked, and schema migration may occur when the owner opens the vault.
+5. Apply the approved configuration with the same intended volume. Schema
+   migration may occur when the vault first opens. That is when the owner signs
+   in, or already at start if the deployment has a key file that fits the vault.
+   The start signs out every browser, so the owner signs in again.
 6. Verify: /healthz, sign-in, metadata-only checks, then create and privately
    verify a new backup on the upgraded version.
 7. Leave the previous image tag recorded for the rollback workflow."""
 
 
 def _rollback_prompt() -> str:
-    return f"""Roll the GiljoAI Agent Password Hub back to a prior state.
+    return f"""Roll the Giljo Agent Password HUB (APH) back to a prior state.
 
 Goal: return to the exact prior version or backup without destroying data.
 
@@ -187,17 +203,22 @@ Steps:
 2. Locate the exact prior image, configuration and verified pre-upgrade
    backup. Rehearse with the old image on an isolated restore of that backup.
    Do not open a newer-schema vault with an older image.
-3. Verify a fresh backup of the current state and keep that volume intact.
-   Explain that restoring the prior backup drops all changes made after it,
-   leaves the vault locked and ends owner sessions. Wait for approval.
+3. Have the owner turn automatic opening off in Settings and save. Then check
+   that no key file is left at the startup path, without reading it. Older
+   versions with "Unlock with key file" on the sign-in page let anyone who can
+   reach the hub sign in while that file exists. Stop if it is still there.
+   Verify a fresh backup of the current state and keep that volume intact.
+   Explain that restoring the prior backup drops all changes made after it
+   and ends owner sessions. Wait for approval.
 4. Stop the selected service, then switch to the approved prior image,
    configuration and verified restored volume. Start it only after checking
-   the resolved volume and image. Verify health, have the owner open the vault
-   privately and verify a fresh backup."""
+   the resolved volume and image: with a key file the hub can open the vault
+   already at start. Verify health, have the owner sign in privately and verify
+   a fresh backup."""
 
 
 def _migration_prompt() -> str:
-    return f"""Move the GiljoAI Agent Password Hub to a new host.
+    return f"""Move the Giljo Agent Password HUB (APH) to a new host.
 
 Goal: the same hub, same version, on a host the owner confirmed — with the
 backup, certificate trust and configuration moved deliberately.
@@ -217,7 +238,8 @@ Steps:
    controlled channel; it is not carried by the backup.
 4. Before starting the new service, have the owner use the private restore
    CLI on the new empty target. Check the resolved configuration, then start
-   only the approved target. The owner opens the vault privately.
+   only the approved target. With a key file in place the hub can open the
+   vault, and migrate its schema, already at start. The owner signs in privately.
 5. Check health and certificate trust from a workstation, verify expected
    entry and token metadata, and privately verify a fresh backup.
 6. Have the owner approve switching clients. Keep the old installation and

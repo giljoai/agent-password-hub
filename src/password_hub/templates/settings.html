@@ -1,98 +1,63 @@
 {% extends "base.html" %}
-{% import "disclosures.html" as disclosures %}
 {% block content %}
-<div class="workflow">
-<div class="page-head">
-  <h1>Settings</h1>
-  <nav class="wf-links" aria-label="Settings sections">
-    <a href="#limits">Limits</a><a href="#startup">Startup</a><a href="#password">Password</a><a href="#backup">Backups</a><a href="#tls">TLS</a><a href="#prompts">Prompts</a>
-  </nav>
-</div>
-{% if reauth_required %}<div class="alert alert-warning" role="status">Your session needs fresh authentication for backup and password actions. You will be asked for your password when you use them.</div>{% endif %}
-<form method="post" action="/settings" class="form-stack">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <section class="card form-stack">
-    <h2><span class="mdi mdi-robot-outline" aria-hidden="true"></span> Server instructions</h2>
-    <div class="field">
-      <label for="server_instructions">Instructions sent to connecting agents</label>
-      <textarea id="server_instructions" name="server_instructions" rows="6" required aria-describedby="instructions-help">{{ settings.server_instructions }}</textarea>
-      <p class="hint" id="instructions-help">Keep passwords, keys and tokens out of these instructions.</p>
-    </div>
-    <div class="field">
-      <label for="link_lifetime_seconds">One-time link lifetime (seconds, 15–300)</label>
-      <input id="link_lifetime_seconds" name="link_lifetime_seconds" type="number" min="15" max="300" value="{{ settings.link_lifetime_seconds }}" required>
-    </div>
-    <label class="checkbox"><input type="checkbox" name="address_binding_enabled" value="1" {% if settings.address_binding_enabled %}checked{% endif %}> Bind one-time links to the requesting source address</label>
-    <label class="checkbox"><input type="checkbox" name="show_owner_only_metadata" value="1" aria-describedby="owner-visibility" {% if settings.show_owner_only_metadata %}checked{% endif %}> Show owner-only entries to agents in scope</label>
-    <p id="owner-visibility" class="hint">Off by default. Turning this on lets agents see names, notes, field descriptions and plain values for all owner-only entries in their scope. They still cannot use secrets or change those entries.</p>
-  </section>
-  <section class="card form-stack">
-    <h2><span class="mdi mdi-gauge" aria-hidden="true"></span> Limits</h2>
-    {% call disclosures.disclosure("disc-settings-limits", "Show limit values", force_open=error, persist=True, count=limit_names|length, summary="Agent request caps, one per name", anchor="limits") %}
-    <div class="wf-grid wf-limits">
-    {% for name in limit_names %}
-    <div class="field">
-      <label for="limit-{{ name }}">{{ name|replace('_', ' ')|capitalize }}</label>
-      <input id="limit-{{ name }}" name="limit__{{ name }}" type="number" min="0" value="{{ limits[name] }}">
-    </div>
-    {% endfor %}
-    </div>
-    {% endcall %}
-  </section>
-  <section class="card form-stack">
-    <h2><span class="mdi mdi-key-outline" aria-hidden="true"></span> Startup and key-file unlock <a class="help-link" href="/help#lock-vs-sign-out" aria-label="Help: lock, sign out and key-file unlock"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h2>
-    {% call disclosures.disclosure("disc-settings-startup", "Show key-file options", force_open=error, persist=True, summary="Unlock without a password and the stored key-file path", anchor="startup") %}
-    <p>{{ unattended_start_explanation }}</p>
-    <p>{{ key_file_explanation }}</p>
-    <p id="startup-status">The vault is unlocked now and starts locked after a restart. If a key file is available to the running hub, you can explicitly use it to unlock the vault. Saving an option here does not update your deployment mounts.</p>
-    <input type="hidden" name="key_file_submitted" value="1">
-    <label class="checkbox"><input type="checkbox" name="key_file_enabled" value="1" {% if key_file.enabled %}checked{% endif %}> Enable key-file unlock</label>
-    <div class="field">
-      <label for="key_file_path">Key-file path</label>
-      <input id="key_file_path" name="key_file_path" type="text" value="{{ key_file.path or key_file.configured_path or '' }}">
-      <p class="hint">Stored preference: {{ 'enabled' if key_file.enabled else 'disabled' }}. Stored path: {{ key_file.path or 'none' }}. Runtime path: {{ key_file.configured_path or 'none' }}.</p>
-    </div>
-    {% endcall %}
-  </section>
-  <div class="button-row sticky-actions"><button type="submit" class="btn btn-primary">Save settings</button><span class="hint">Applies to server instructions, links, limits and startup.</span></div>
-</form>
-<noscript>Enable JavaScript to change your password or manage backups.</noscript>
-<div class="wf-maintenance">
-<section class="card form-stack">
-  <h2><span class="mdi mdi-lock-outline" aria-hidden="true"></span> Change owner password</h2>
-  {% call disclosures.disclosure("disc-settings-password", "Show password form", force_open=error, persist=True, summary="Fresh authentication is required to change it", anchor="password") %}
-  <form method="post" action="/api/v1/auth/change-password" class="form-stack api-form" data-api-endpoint="/api/v1/auth/change-password" data-api-method="POST" data-message="#password-message">
-    <div class="field"><label for="old_password">Current password</label><input id="old_password" type="password" name="old_password" autocomplete="current-password" required></div>
-    <div class="field"><label for="new_password">New password</label><input id="new_password" type="password" name="new_password" autocomplete="new-password" required></div>
-    <button type="submit" class="btn btn-secondary">Change password</button>
-    <p id="password-message" role="status"></p>
+{# One topic at a time. Without JavaScript every topic shows, one below the other. #}
+{% set auto = automatic_backup %}
+{% set key_files_left = [none if key_file.enabled else key_file.path, key_file.other_path]|select|join(" and at ") %}
+<div class="head-row"><h1>Settings</h1></div>
+{% if reauth_required %}<div class="alert alert-warning" role="status">For backup and password changes, the hub asks for your password again.</div>{% endif %}
+<div class="settings" data-settings>
+<nav class="topics" aria-label="Settings topics">
+  {% macro topic(id, title, line, href=none) %}
+  <a class="topic" href="{{ href or '#' ~ id }}" data-topic-link="{{ '' if href else id }}"><span class="topic-text"><strong>{{ title }}</strong><small>{{ line }}</small></span><span class="mdi mdi-chevron-right" aria-hidden="true"></span></a>
+  {% endmacro %}
+  {% if auto.enabled %}{% set backup_line = ('Last good <span class="pill">' ~ (auto.last_good_at|friendly) ~ '</span>')|safe if auto.last_good_at and not auto.last_error else ('<span class="pill pill-red">Needs you</span>' if auto.last_error else 'No backup yet')|safe %}{% else %}{% set backup_line = ('<span class="pill pill-orange">Automatic backup off</span>')|safe %}{% endif %}
+  {{ topic('backup', 'Backup', backup_line) }}
+  {{ topic('startup', 'Start of the hub', ('<span class="pill pill-orange">Opens by itself</span>' if key_file.enabled else '<span class="pill">Stays locked</span>')|safe) }}
+  {{ topic('password', 'Password', 'Change the owner password') }}
+  {{ topic('instructions', 'What agents are told', 'The text each tool gets') }}
+  {{ topic('links', 'One-time links', ('Live for <span class="pill">' ~ settings.link_lifetime_seconds ~ ' seconds</span>')|safe) }}
+  {{ topic('limits', 'Limits', 'How much a tool can ask for') }}
+  {{ topic('tls', 'Certificate', 'So your devices trust the hub') }}
+  {{ topic('retired', 'Retired entries', ('<span class="pill pill-quiet">' ~ retired_count ~ '</span> Bring back or delete')|safe, '/settings/retired') }}
+  {{ topic('requests', 'Retirement requests', 'Requests from tools to retire an entry', '/retirement-requests') }}
+  {{ topic('prompts', 'Maintenance', 'Six texts for an agent you trust') }}
+</nav>
+<div class="topic-panes">
+
+<section class="topic-pane" id="backup" aria-labelledby="backup-title">
+  <a class="back-link pane-back" href="/settings"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Settings</a>
+  <h2 id="backup-title">Backup <a class="help-link" href="/help#backup-and-recovery" aria-label="Help: backup and recovery"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h2>
+  <div id="disc-settings-backup">
+  <h3 class="topic-sub">Automatic backup</h3>
+  {% if auto.enabled %}
+  <p id="automatic-backup">On. The hub saves an encrypted backup each night at 02:00 UTC and keeps the newest backup of each of the last 14 backup days. Last good automatic backup: <strong>{{ auto.last_good_at|localtime if auto.last_good_at else "none yet" }}</strong>. Next: {{ auto.next_due_at|localtime if auto.next_due_at else "not planned" }}.</p>
+  <p id="automatic-backup-folder">Backup folder {{ auto.folder }}: {{ {"ready": "ready at the last check", "problem": "not usable, see the last error", "not_checked": "not checked yet"}[auto.folder_state] }}.</p>
+  {% if auto.last_error %}<div class="alert alert-warning" id="automatic-backup-error">Last error, {{ auto.last_error.at|localtime }}: {{ auto.last_error.message }}</div>{% endif %}
+  {% if auto.owner_only_files == false %}<p class="hint" id="automatic-backup-mode">{{ open_mode_note }}</p>{% endif %}
+  <form method="post" action="/settings/backup-now" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if auto.needs_confirmation %}<label class="checkbox"><input type="checkbox" name="confirm_folder" value="1" required> This is the right folder and its share is connected. Use it from now on.</label>{% endif %}
+    <div class="button-row"><button type="submit" class="btn btn-secondary">Back up now</button></div>
   </form>
-  {% endcall %}
-</section>
-<section class="card form-stack">
-  <h2><span class="mdi mdi-database-outline" aria-hidden="true"></span> Backup and restore <a class="help-link" href="/help#backup-and-recovery" aria-label="Help: backup and recovery"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h2>
-  {% if backup_status.known and backup_status.created_at %}
-    {% set backup_badge = "Last generated backup: " ~ (backup_status.created_at|localtime) %}
-  {% elif backup_status.known %}
-    {% set backup_badge = "No backup generation recorded" %}
   {% else %}
-    {% set backup_badge = "No recent backup record" %}
+  <p id="automatic-backup">Off. To save an encrypted backup each night, set <code>GPH_BACKUP_HOST_DIR</code> in the <code>.env</code> file of your deployment to the full path of a folder on the host. Then create the container again. <a href="/help#automatic-backup">Help</a> explains the steps.</p>
   {% endif %}
-  {% call disclosures.disclosure("disc-settings-backup", "Show backup and restore", force_open=error, persist=True, status=backup_badge, summary="Download an encrypted backup or restore from one", anchor="backup") %}
+  <p class="hint">To open a backup, you need the owner password or recovery key that was valid when the hub made it. Keep both outside the hub and the backup folder. The hub never writes them there.</p>
+  <h3 class="topic-sub">Download a backup</h3>
   <p id="backup-status">
     {% if backup_status.known and backup_status.created_at %}
-      Last backup generated: <strong>{{ backup_status.created_at|localtime }}</strong>.
+      Last backup generated for download: <strong>{{ backup_status.created_at|localtime }}</strong>.
     {% elif backup_status.known %}
-      No backup generation is recorded in this vault.
+      No backup for download is recorded in this vault.
     {% else %}
       No backup record was found in the recent activity log.
     {% endif %}
-    The hub records when it generates a backup. Check that the browser saved the file and verify the saved copy privately with the owner CLI (see Maintenance prompts).
+    The hub records when it generates a backup. Check that the browser saved the file and verify the saved copy privately with the owner CLI (see Maintenance).
   </p>
   <p>Backups are one encrypted file containing vault data, the schema version and key envelopes. TLS certificates, the startup key file and deployment configuration are separate. Restore needs the backup password or recovery key. The hub checks the backup before replacing data.</p>
   <button type="button" class="btn btn-secondary" data-download-backup>Download encrypted backup</button>
   <p id="backup-message" role="status"></p>
-  <form method="post" action="/api/v1/backup/restore" enctype="multipart/form-data" class="form-stack api-form wf-divider" id="restore-form" data-api-endpoint="/api/v1/backup/restore" data-api-method="POST" data-message="#restore-message" data-backup-restore="true">
+  <form method="post" action="/api/v1/backup/restore" enctype="multipart/form-data" class="form-stack api-form danger-box" id="restore-form" data-api-endpoint="/api/v1/backup/restore" data-api-method="POST" data-message="#restore-message" data-backup-restore="true">
     <h3>Restore from a file</h3>
     <p class="hint">Restoring replaces every entry, token and setting in this hub with the backup's contents. The vault stays locked afterwards and every owner session ends, including this one.</p>
     <div class="field"><label for="backup-file">Backup file</label><input id="backup-file" type="file" name="file" required></div>
@@ -102,11 +67,105 @@
     <button type="submit" class="btn btn-danger">Restore backup</button>
     <p id="restore-message" role="status"></p>
   </form>
-  {% endcall %}
+  </div>
 </section>
-<section class="card">
-  <h2><span class="mdi mdi-certificate-outline" aria-hidden="true"></span> TLS certificate <a class="help-link" href="/help#trust-the-ca-on-workstations" aria-label="Help: trusting the CA on workstations"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h2>
-  {% call disclosures.disclosure("disc-settings-tls", "Show certificate details", force_open=error, persist=True, summary="How this hub secures its connections", anchor="tls") %}
+
+<section class="topic-pane" id="startup" aria-labelledby="startup-title">
+  <a class="back-link pane-back" href="/settings"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Settings</a>
+  <h2 id="startup-title">Start of the hub <a class="help-link" href="/help#lock-vs-sign-out" aria-label="Help: lock, sign out and the startup key file"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h2>
+  <form method="post" action="/settings" class="form-stack" id="disc-settings-startup">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="topic" value="startup">
+    <p class="topic-state" id="startup-state">{{ ("On. Last start: " ~ ("opened by itself" if key_file.last_start.status == "opened" else "stayed locked")) if key_file.enabled else "Off. The hub stays locked after a restart until you sign in." }}</p>
+    <p>{{ unattended_start_explanation }}</p>
+    <p id="startup-status"><strong>Last start:</strong> {{ key_file.last_start.message }}</p>
+    <input type="hidden" name="key_file_submitted" value="1">
+    <label class="checkbox"><input type="checkbox" name="key_file_enabled" value="1" aria-describedby="key-file-warning" {% if key_file.enabled %}checked{% endif %}> Open the vault by itself when the hub starts</label>
+    <p id="key-file-warning" class="hint">{{ key_file_explanation }}</p>
+    {% if key_file.enabled %}<p id="key-file-lock-note" class="hint">{{ key_file_lock_note }} To keep the vault closed after a restart, turn this off and save first.</p>{% endif %}
+    {% if key_files_left %}
+    <div class="alert alert-warning" id="key-file-left-warning">An earlier change did not finish. A key file that can open this vault may still be at {{ key_files_left }}. Save these settings again to finish the change.</div>
+    {% endif %}
+    {% if key_file.enabled and not key_file.used_at_restart %}
+    <div class="alert alert-warning" id="key-file-path-warning">A restart will not use the saved key file. {% if key_file.configured_path %}At startup the hub reads only {{ key_file.configured_path }}. Enter that path here, or change GPH_KEY_FILE_PATH in your deployment.{% else %}GPH_KEY_FILE_PATH is not set in your deployment, so the hub reads no key file at startup.{% endif %}</div>
+    {% endif %}
+    <div class="field">
+      <label for="key_file_path">Key-file path</label>
+      <input id="key_file_path" name="key_file_path" type="text" value="{{ key_file.path or key_file.configured_path or '' }}">
+      <p class="hint">Saved path: {{ key_file.path or 'none' }}. Startup path (GPH_KEY_FILE_PATH): {{ key_file.configured_path or 'none' }}. Turning this on writes the key file. Turning it off deletes the key file at the saved path.</p>
+    </div>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button></div>
+  </form>
+</section>
+
+<section class="topic-pane" id="password" aria-labelledby="password-title">
+  <a class="back-link pane-back" href="/settings"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Settings</a>
+  <h2 id="password-title">Password</h2>
+  <noscript><p class="hint">This needs JavaScript, because the hub asks for your password again.</p></noscript>
+  <form method="post" action="/api/v1/auth/change-password" class="form-stack api-form" data-api-endpoint="/api/v1/auth/change-password" data-api-method="POST" data-message="#password-message">
+    <div class="field"><label for="old_password">Current password</label><input id="old_password" type="password" name="old_password" autocomplete="current-password" required></div>
+    <div class="field"><label for="new_password">New password</label><input id="new_password" type="password" name="new_password" autocomplete="new-password" required></div>
+    <button type="submit" class="btn btn-secondary">Change password</button>
+    <p id="password-message" role="status"></p>
+  </form>
+</section>
+
+<section class="topic-pane" id="instructions" aria-labelledby="instructions-title">
+  <a class="back-link pane-back" href="/settings"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Settings</a>
+  <h2 id="instructions-title">What agents are told</h2>
+  <form method="post" action="/settings" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="topic" value="instructions">
+    <div class="field">
+      <label for="server_instructions">Instructions sent to connecting agents</label>
+      <textarea id="server_instructions" name="server_instructions" rows="8" required aria-describedby="instructions-help">{{ settings.server_instructions }}</textarea>
+      <p class="hint" id="instructions-help">Each connected tool reads this text. Keep passwords, keys and tokens out of it.</p>
+    </div>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button></div>
+  </form>
+</section>
+
+<section class="topic-pane" id="links" aria-labelledby="links-title">
+  <a class="back-link pane-back" href="/settings"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Settings</a>
+  <h2 id="links-title">One-time links</h2>
+  <form method="post" action="/settings" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="topic" value="links">
+    <div class="field">
+      <label for="link_lifetime_seconds">How long a link works, in seconds (15 to 300)</label>
+      <input id="link_lifetime_seconds" name="link_lifetime_seconds" type="number" min="15" max="300" value="{{ settings.link_lifetime_seconds }}" required>
+    </div>
+    <label class="checkbox"><input type="checkbox" name="address_binding_enabled" value="1" {% if settings.address_binding_enabled %}checked{% endif %}> Bind one-time links to the requesting source address</label>
+    <p class="hint">On: only the computer that asked can open the link. Off: each computer on your network can open it, one time.</p>
+    <label class="checkbox"><input type="checkbox" name="show_owner_only_metadata" value="1" aria-describedby="owner-visibility" {% if settings.show_owner_only_metadata %}checked{% endif %}> Show owner-only entries to agents in scope</label>
+    <p id="owner-visibility" class="hint">Off by default. Turning this on lets agents see names, notes, field descriptions and plain values for all owner-only entries in their scope. They still cannot use secrets or change those entries.</p>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button></div>
+  </form>
+</section>
+
+<section class="topic-pane" id="limits" aria-labelledby="limits-title">
+  <a class="back-link pane-back" href="/settings"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Settings</a>
+  <h2 id="limits-title">Limits</h2>
+  <p class="hint">The normal values fit most homes. Change one only if a tool is stopped too early.</p>
+  <form method="post" action="/settings" class="form-stack" id="disc-settings-limits">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="topic" value="limits">
+    <div class="wf-grid wf-limits">
+    {% for name in limit_names %}
+    <div class="field">
+      <label for="limit-{{ name }}">{{ {'fetch_per_link_per_minute': 'Times one link can be tried, in a minute', 'fetch_per_ip_per_minute': 'Links opened by one computer, in a minute', 'login_per_ip_per_minute': 'Sign-in tries by one computer, in a minute', 'call_api_body_limit_bytes': 'Largest answer from a service, in bytes', 'call_api_timeout_seconds': 'Longest wait for a service, in seconds', 'ssh_run_output_limit_bytes': 'Largest answer from a server command, in bytes', 'ssh_run_timeout_seconds': 'Longest wait for a server command, in seconds'}.get(name, name|replace('_', ' ')|capitalize) }}</label>
+      <input id="limit-{{ name }}" name="limit__{{ name }}" type="number" min="0" value="{{ limits[name] }}">
+    </div>
+    {% endfor %}
+    </div>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button></div>
+  </form>
+</section>
+
+<section class="topic-pane" id="tls" aria-labelledby="tls-title">
+  <a class="back-link pane-back" href="/settings"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Settings</a>
+  <h2 id="tls-title">Certificate <a class="help-link" href="/help#trust-the-ca-on-workstations" aria-label="Help: trusting the CA on workstations"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h2>
+  <div id="disc-settings-tls">
   <p id="tls-status">
     {% if tls_status.mode == "local_ca" %}
       This request reached the hub over HTTPS. A local CA file is available. Confirm with the deployment owner that this CA issued the certificate your workstation sees before trusting it.
@@ -121,12 +180,14 @@
   {% if tls_status.mode == "local_ca" %}
   <p><a class="btn btn-secondary" href="/settings/ca-certificate">Download local CA certificate</a></p>
   {% endif %}
-  {% endcall %}
+  </div>
 </section>
-<section class="card form-stack" id="maintenance-prompts">
-  <h2><span class="mdi mdi-notebook-outline" aria-hidden="true"></span> Maintenance prompts <a class="help-link" href="/help#maintenance-prompts" aria-label="Help: the six maintenance workflow prompts"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h2>
-  {% call disclosures.disclosure("disc-settings-prompts", "Show maintenance prompts", force_open=error, persist=True, summary="Copyable workflows for backup, recovery, restart, upgrade, rollback and migration", anchor="prompts") %}
-  <p class="hint">Six fixed workflows for an agent harness you trust. They are static text: no entry data, no token values, no secrets and no addresses from this page — the prompts tell the agent where you enter those privately. Copy one, paste it into the harness, and stay in control: every stop, replace and restart step waits for your explicit approval, and rehearsal belongs on the isolated test install.</p>
+
+<section class="topic-pane" id="prompts" aria-labelledby="prompts-title">
+  <a class="back-link pane-back" href="/settings"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Settings</a>
+  <h2 id="prompts-title">Maintenance <a class="help-link" href="/help#maintenance-prompts" aria-label="Help: the six maintenance workflow prompts"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h2>
+  <div id="disc-settings-prompts" class="form-stack">
+  <p class="hint">Six texts for an agent you trust: back up, recover, restart, upgrade, go back to the last version, and move to another computer. They hold no secret. The agent asks you before each step.</p>
   <div class="field">
     <label for="maintenance-select">Workflow</label>
     <select id="maintenance-select" name="maintenance" disabled>
@@ -138,10 +199,11 @@
   <script id="maintenance-prompt-data" type="application/json">{{ maintenance_prompts|tojson }}</script>
   <div class="wf-divider">
     <pre id="maintenance-prompt" class="mono-value">{{ maintenance_prompt }}</pre>
-    <button type="button" class="btn btn-secondary" data-copy-target="#maintenance-prompt">Copy prompt</button>
+    <span class="copy-pair"><button type="button" class="btn btn-secondary" data-copy-target="#maintenance-prompt"><span class="mdi mdi-content-copy" aria-hidden="true"></span>Copy prompt</button><button type="button" class="btn-inspect" data-inspect="#maintenance-prompt" data-inspect-title="Maintenance prompt" aria-label="Inspect prompt" title="Inspect prompt"><span class="mdi mdi-eye-outline" aria-hidden="true"></span></button></span>
   </div>
-  {% endcall %}
+  </div>
 </section>
+
 </div>
 </div>
 {% endblock %}

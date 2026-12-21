@@ -79,7 +79,8 @@ def test_recovery_on_clean_host_copy_rotates_keys_and_epoch(tmp_path: Path) -> N
 
 def test_key_file_rejects_any_group_or_other_permission(tmp_path: Path) -> None:
     v, _ = Vault.create(tmp_path / "v.db", "pw")
-    key_path = v.export_key_file(tmp_path / "db.key")
+    key_path = v.set_key_file_enabled(True, tmp_path / "db.key")
+    assert key_path is not None
     v.lock()
     for mode in (0o640, 0o604, 0o660):
         key_path.chmod(mode)
@@ -127,8 +128,7 @@ def test_imported_env_plain_fields_stay_plain(tmp_path: Path) -> None:
     entry = v.list_entries()[0]
     assert entry.type == "api_key_or_token"
     by_label = {f.label: f for f in entry.fields}
-    # Type spec: service and base_url are plain, token is secret.
-    assert by_label["service"].kind == "plain"
+    # Type spec: base_url is plain, token is secret.
     assert by_label["base_url"].kind == "plain"
     assert by_label["token"].kind == "secret"
     assert by_label["BASE_URL"].kind == "plain"

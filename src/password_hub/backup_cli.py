@@ -180,7 +180,10 @@ def _restore(
     getpass_fn: GetpassFn | None,
 ) -> str:
     kr_path = keyring_path(target)
-    recover_interrupted_restore(target)
+    try:
+        recover_interrupted_restore(target)
+    except BackupError as exc:
+        raise BackupCliError(exc.message) from None
     allow_replace = False
     if target.exists() or kr_path.exists():
         if not replace:
@@ -191,7 +194,7 @@ def _restore(
         answer = _read_confirmation(
             stdin,
             stdout,
-            "Stop the password-hub service before replacing this vault. "
+            "Stop the hub service before replacing this vault. "
             "Type REPLACE to confirm: ",
         )
         if answer != "REPLACE":

@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% from "parts.html" import tool_mark %}
+{% from "access_preview.html" import access_matrix %}
+{% block content %}
+{% set live = tool.state != 'revoked' %}
+<a class="back-link" href="/tokens"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>Connected tools</a>
+{% if change == 'name' %}
+<form method="post" action="/tokens/{{ tool.id }}/name" class="title-row title-edit">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ tool_mark(tool, large=True) }}
+  <input type="text" name="name" value="{{ tool.name }}" aria-label="Your name for this tool" required autofocus>
+  <button type="submit" class="btn btn-primary">Save</button>
+  <a class="btn btn-secondary" href="/tokens/{{ tool.id }}">Cancel</a>
+</form>
+{% else %}
+<div class="title-row">
+  {{ tool_mark(tool, large=True) }}
+  <h1>{{ tool.name }}</h1>
+  {% if live %}<a class="icon-btn" href="/tokens/{{ tool.id }}?change=name" aria-label="Rename" title="Rename"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span></a>{% endif %}
+</div>
+{% endif %}
+<p class="subtitle"><a class="help-link" href="/help#instructions-vs-grants" aria-label="Help: what a connected tool can do"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a> {{ tool.client or 'Connected tool' }} · {{ {'active': 'active', 'expired': 'ended', 'revoked': 'stopped'}[tool.state] }} · last used <b>{{ tool.last_used_at|friendly if tool.last_used_at else 'never' }}</b></p>
+{% if tool.state == 'revoked' %}<p class="notice-line"><span class="mdi mdi-cancel" aria-hidden="true"></span>This tool was stopped. Its token cannot work again. Connect the tool again to give it a new one.</p>{% endif %}
+{% if tool.state == 'expired' %}<p class="notice-line"><span class="mdi mdi-clock-alert-outline" aria-hidden="true"></span>The token of this tool has ended. The tool has no access until you set a new end date.</p>{% endif %}
+
+<section class="fact-card" id="grants" aria-labelledby="grants-title">
+  <div class="fact-head">
+    <div><h2 id="grants-title">What it may do</h2>
+      <p class="fact-line">Use its entries{% if granted_labels %} · also: {{ granted_labels|join(', ')|lower }}{% endif %}</p></div>
+    {% if live and change != 'grants' %}<a class="btn btn-secondary" href="/tokens/{{ tool.id }}?change=grants#grants">Change</a>{% endif %}
+  </div>
+  {% if change == 'grants' %}
+  <div class="fact-body">
+    {% for g in grants %}
+    <div class="choice-row">
+      <div><strong>{{ g.label }}</strong><small>{{ g.detail }}</small></div>
+      <form method="post" action="/tokens/{{ tool.id }}/grants" data-grant-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="scope" value="{{ g.name }}">
+        <input type="hidden" name="action" value="{{ 'revoke' if g.granted else 'grant' }}">
+        <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if g.granted else 'false' }}" aria-label="{{ g.label }} for {{ tool.name }}"><span class="switch-word">{{ 'On' if g.granted else 'Off' }}</span></button>
+      </form>
+    </div>
+    {% endfor %}
+    <div class="button-row"><a class="btn btn-primary" href="/tokens/{{ tool.id }}">Done</a><span class="hint">Each switch saves at once.</span></div>
+  </div>
+  {% endif %}
+</section>
+
+<section class="fact-card" id="entries" aria-labelledby="entries-title">
+  <div class="fact-head">
+    <div><h2 id="entries-title">Which entries it can interact with</h2>
+      <p class="fact-line">{% if tool.state != 'active' %}<span class="pill pill-quiet">No access now</span>{% elif tool.all_entries %}<span class="pill pill-orange">All entries</span> {{ usable|length }} now, and each entry you add later{% else %}<span class="pill">{{ usable|length }} of {{ entry_total }} {{ 'entry' if entry_total == 1 else 'entries' }}</span> {{ usable[:3]|map(attribute='name')|join(', ') }}{% if usable|length > 3 %} and {{ usable|length - 3 }} more{% endif %}{% endif %}</p></div>
+    {% if live and change != 'entries' %}<a class="btn btn-secondary" href="/tokens/{{ tool.id }}?change=entries#entries">Change</a>{% endif %}
+  </div>
+  <details class="real-access" id="token-access-{{ tool.id }}"><summary>Check the real access for every entry</summary>
+    {{ access_matrix(rows=access_rows, subject_heading="Entry", create_entry_granted=create_entry_granted) }}
+  </details>
+  {% if change == 'entries' %}
+  <form method="post" action="/tokens/{{ tool.id }}/entries" class="fact-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="choice"><input type="radio" name="entry_scope" value="all_active" {% if tool.all_entries %}checked{% endif %}>
+      <span><strong>All entries</strong> <span class="pill pill-orange">Risky</span><small>All {{ entry_total }}, and each entry you add later. Entries set to “No tools” stay closed.</small></span></label>
+    <label class="choice"><input type="radio" name="entry_scope" value="selected_only" {% if not tool.all_entries %}checked{% endif %}>
+      <span><strong>Chosen entries</strong><small>Tick each entry this tool can use.</small></span></label>
+    <div class="pick-list" role="group" aria-label="Entries">
+      {% for row in entry_rows %}
+      <label class="pick-row"><input type="checkbox" name="entry_limit" value="{{ row.id }}" {% if row.id in tool.entry_limit %}checked{% endif %}>
+        <span><strong>{{ row.name }}</strong>{% if row.id in tool.entry_limit and not (row.hub or row.fetch) %}<small>The entry does not allow this tool. Open the entry to allow it.</small>{% endif %}</span></label>
+      {% else %}
+      <p class="hint pick-empty">No entries yet. <a href="/entries/new">Add an entry</a></p>
+      {% endfor %}
+    </div>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/tokens/{{ tool.id }}">Cancel</a></div>
+  </form>
+  {% endif %}
+</section>
+
+<section class="fact-card" id="end" aria-labelledby="end-title">
+  <div class="fact-head">
+    <div><h2 id="end-title">Its end date</h2>
+      <p class="fact-line"><span class="pill {{ {'red': 'pill-red', 'orange': 'pill-orange', 'green': ''}[tool.risk] if tool.state == 'active' else 'pill-quiet' }}">{{ tool.ends_text }}</span>{% if tool.state == 'active' and tool.risk == 'red' %} Risky: a lost token works for all time.{% elif tool.ends_soon %} <span class="mdi mdi-clock-alert-outline" aria-hidden="true"></span> Ends soon. Set a new end date to keep it working.{% endif %}</p></div>
+    {% if live and change != 'end' %}<a class="btn btn-secondary" href="/tokens/{{ tool.id }}?change=end#end">Change</a>{% endif %}
+  </div>
+  {% if change == 'end' %}
+  <form method="post" action="/tokens/{{ tool.id }}/expiry" class="fact-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="choice"><input type="radio" name="expires_in_days" value="30" required><span><strong>30 days from now</strong> <span class="pill">Safest</span><small>You can set a new end date at any time.</small></span></label>
+    <label class="choice"><input type="radio" name="expires_in_days" value="90"><span><strong>90 days from now</strong> <span class="pill pill-orange">Medium</span><small>You can set a new end date at any time.</small></span></label>
+    <label class="choice"><input type="radio" name="expires_in_days" value="never"><span><strong>Never</strong> <span class="pill pill-red">Risky</span><small>Works until you stop it. A lost token works for all time.</small></span></label>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/tokens/{{ tool.id }}">Cancel</a></div>
+  </form>
+  {% endif %}
+</section>
+
+{% if live %}
+<section class="fact-card" id="setup" aria-labelledby="setup-title">
+  <div class="fact-head"><div><h2 id="setup-title">Setup text</h2>
+    <p class="fact-line">For {{ default_harness }}. Safe for chat: it holds no token and no entry data.</p></div></div>
+  <div class="fact-body">
+    <pre id="setup-prompt" class="mono-value" hidden>{{ setup_prompt }}</pre>
+    <pre id="behavior-prompt" class="mono-value" hidden>{{ behavior_prompt }}</pre>
+    <div class="button-row">
+      <span class="copy-pair"><button type="button" class="btn btn-secondary" data-copy-target="#setup-prompt"><span class="mdi mdi-content-copy" aria-hidden="true"></span>Copy setup prompt</button><button type="button" class="btn-inspect" data-inspect="#setup-prompt" data-inspect-title="Setup prompt" aria-label="Inspect prompt" title="Inspect prompt"><span class="mdi mdi-eye-outline" aria-hidden="true"></span></button></span>
+      <span class="copy-pair"><button type="button" class="btn btn-secondary" data-copy-target="#behavior-prompt"><span class="mdi mdi-content-copy" aria-hidden="true"></span>Copy usage rules</button><button type="button" class="btn-inspect" data-inspect="#behavior-prompt" data-inspect-title="Usage rules" aria-label="Inspect prompt" title="Inspect prompt"><span class="mdi mdi-eye-outline" aria-hidden="true"></span></button></span>
+    </div>
+    <p class="hint">The token itself was shown one time only. To get a new one, stop this tool and connect it again.</p>
+  </div>
+</section>
+
+<div class="danger-zone">
+  <p>Stop this tool now. Its token stops working at once. This cannot be undone.</p>
+  <form method="post" action="/tokens/{{ tool.id }}/revoke" data-confirm="Stop this tool? It loses access at once and this cannot be undone.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn btn-danger" aria-label="Stop {{ tool.name }}">Stop this tool</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

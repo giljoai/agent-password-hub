@@ -482,7 +482,7 @@ def test_tokens_and_activity_never_leak_secrets_or_hashes(
     assert bad_limit.status_code == 400
 
 
-def test_settings_ranges_and_key_file_unlock(tmp_path: Path) -> None:
+def test_settings_ranges_and_key_file_setting(tmp_path: Path) -> None:
     key_file = tmp_path / "vault.key"
     client, app = make_api(tmp_path)
     bootstrap(client)
@@ -495,8 +495,10 @@ def test_settings_ranges_and_key_file_unlock(tmp_path: Path) -> None:
     assert body["address_binding_enabled"] is True
     assert body["link_lifetime_min_seconds"] == 15
     assert body["link_lifetime_max_seconds"] == 300
-    assert "unattended" in body["unattended_start_explanation"].lower()
-    assert body["key_file_explanation"]
+    assert "opens the vault by itself" in body["unattended_start_explanation"]
+    assert "signs nobody in" in body["unattended_start_explanation"]
+    assert "can open the vault" in body["key_file_explanation"]
+    assert "a restart opens the vault again" in body["key_file_lock_note"]
     assert CANARY not in settings.text
 
     too_low = client.patch(
@@ -523,44 +525,37 @@ def test_settings_ranges_and_key_file_unlock(tmp_path: Path) -> None:
     assert updated.json()["settings"]["link_lifetime_seconds"] == 120
     assert updated.json()["settings"]["key_file"]["enabled"] is True
     assert key_file.exists()
-    assert app.state.config.key_file_path == key_file
+    # Saving a path never changes the path the hub reads at startup.
+    assert app.state.config.key_file_path is None
+    assert updated.json()["settings"]["key_file"]["used_at_restart"] is False
 
     enabled_without_path = client.patch(
         "/api/v1/settings",
         headers=headers(csrf),
         json={"key_file_enabled": True, "key_file_path": None},
     )
-    # Existing configured path is reused.
+    # The saved path is reused.
     assert enabled_without_path.status_code == 200
+    assert enabled_without_path.json()["settings"]["key_file"]["path"] == str(key_file)
 
+    # A key file never signs anyone in, with the vault open or locked.
+    assert client.post("/api/v1/auth/unlock-keyfile").status_code == 404
     assert client.post("/api/v1/auth/lock", headers=headers(csrf)).status_code == 200
-    unlocked = client.post("/api/v1/auth/unlock-keyfile")
-    assert unlocked.status_code == 200, unlocked.text
-    csrf = unlocked.json()["csrf_token"]
-    assert client.get("/api/v1/entries").status_code == 200
-
-    key_file.chmod(0o644)
-    assert client.post("/api/v1/auth/lock", headers=headers(csrf)).status_code == 200
-    insecure = client.post("/api/v1/auth/unlock-keyfile")
-    assert insecure.status_code == 400
-    assert insecure.json()["error"]["code"] == "INSECURE_KEY_FILE"
-    key_file.chmod(0o600)
-
-    no_config = SignInWithoutKeyFile(tmp_path)
-    assert no_config.result.status_code == 400
+    assert client.post("/api/v1/auth/unlock-keyfile").status_code == 404
+    assert client.get("/api/v1/entries").status_code == 401
+    assert client.get("/api/v1/auth/status").json()["locked"] is True
     client.close()
 
 
-class SignInWithoutKeyFile:
-    def __init__(self, tmp_path: Path) -> None:
-        target = tmp_path / "no-key"
-        target.mkdir()
-        client, _app = make_api(target)
-        bootstrap(client)
-        csrf = sign_in(client)
-        assert client.post("/api/v1/auth/lock", headers=headers(csrf)).status_code == 200
-        self.result = client.post("/api/v1/auth/unlock-keyfile")
-        client.close()
+def test_enabling_a_key_file_without_any_path_is_refused(api: tuple[TestClient, Any]) -> None:
+    client, _app = api
+    bootstrap(client)
+    csrf = sign_in(client)
+    response = client.patch(
+        "/api/v1/settings", headers=headers(csrf), json={"key_file_enabled": True}
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
 # ---- backup and restore --------------------------------------------------

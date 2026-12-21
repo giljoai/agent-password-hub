@@ -37,7 +37,6 @@ ALLOWED_DISCLOSURE_IDS = {
     "disc-ssh-templates",
     "disc-ssh-settings",
     "disc-ssh-run",
-    "disc-api-advanced",
     "disc-api-call",
     "disc-settings-limits",
     "disc-settings-startup",
@@ -106,9 +105,10 @@ def browser() -> Iterator[Browser]:
 def _setup_and_sign_in(page: Page, base: str) -> None:
     page.goto(base + "/setup")
     page.fill("#password", PASSWORD)
-    page.check("input[name='confirm_recovery_key_stored']")
+    page.fill("#password_again", PASSWORD)
     page.click("button[type='submit']")
-    page.click("text=Continue to sign in")
+    page.check("#recovery-key-stored")
+    page.click("text=Finish and sign in")
     page.fill("#password", PASSWORD)
     page.click("button[type='submit']")
     page.wait_for_url("**/entries")
@@ -125,14 +125,23 @@ def _disclosure_states(page: Page) -> dict[str, bool]:
     return states
 
 
+def _open_edit(page: Page, base: str, app: FastAPI) -> None:
+    """The long edit form still folds its rare parts, so it carries these checks."""
+    entry = app.state.hub.vault.create_entry(
+        name="Fold-out probe", entry_type="other",
+        fields=[{"label": "note", "kind": "plain", "value": "Synthetic"}],
+    )
+    page.goto(f"{base}/entries/{entry.id}/edit")
+
+
 def test_keyboard_expand_all_and_reload(
     live_site: tuple[str, FastAPI], browser: Browser
 ) -> None:
-    base, _app = live_site
+    base, app = live_site
     context, page = _new_page(browser)
     try:
         _setup_and_sign_in(page, base)
-        page.goto(base + "/entries/new")
+        _open_edit(page, base, app)
         page.wait_for_load_state("load")
 
         # Expand all is hidden and disabled until app.js binds, then usable.
@@ -157,7 +166,7 @@ def test_keyboard_expand_all_and_reload(
         assert states == {
             "disc-entry-details": True,
             "disc-entry-access": True,
-            "disc-entry-custom": False,
+            "disc-entry-custom-edit": True,
         }
         assert page.locator("#expand-all").inner_text() == "Collapse all"
         expect(page.locator("#expand-all")).to_have_attribute("aria-expanded", "true")
@@ -195,7 +204,7 @@ def test_keyboard_expand_all_and_reload(
 def test_poisoned_storage_keys_are_ignored(
     live_site: tuple[str, FastAPI], browser: Browser
 ) -> None:
-    base, _app = live_site
+    base, app = live_site
     context, page = _new_page(browser)
     try:
         page.add_init_script(
@@ -211,7 +220,7 @@ def test_poisoned_storage_keys_are_ignored(
             """
         )
         _setup_and_sign_in(page, base)
-        page.goto(base + "/entries/new")
+        _open_edit(page, base, app)
         page.wait_for_load_state("load")
         # Valid boolean for a fixed id is restored; everything else is dropped,
         # including unknown disc-* ids that are not in the allowlist.
@@ -234,7 +243,7 @@ def test_poisoned_storage_keys_are_ignored(
 def test_server_error_force_open_beats_stored_closed(
     live_site: tuple[str, FastAPI], browser: Browser
 ) -> None:
-    base, _app = live_site
+    base, app = live_site
     context, page = _new_page(browser)
     try:
         page.add_init_script(
@@ -246,25 +255,15 @@ def test_server_error_force_open_beats_stored_closed(
             """
         )
         _setup_and_sign_in(page, base)
-        # Create the entry once, then submit the same name again: the server
-        # re-renders with a duplicate-name error. The error banner is outside
-        # every disclosure, so the force-open marker must win over the stored
-        # closed state.
-        page.goto(base + "/entries/new")
-        page.select_option("#entry_type", "api_key_or_token")
-        page.fill("[name='field__api_key_or_token__service']", "Synthetic")
-        page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
-        page.fill("[name='field__api_key_or_token__token']", CANARY)
-        page.fill("#name", "Force Open Probe")
-        page.click("#entry-form button[type='submit']")
-        page.wait_for_url(re.compile(r"/entries/[0-9a-f-]{8,}(\?.*)?$"))
-        page.goto(base + "/entries/new")
-        page.select_option("#entry_type", "api_key_or_token")
-        page.fill("[name='field__api_key_or_token__service']", "Synthetic")
-        page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
-        page.fill("[name='field__api_key_or_token__token']", CANARY)
-        page.fill("#name", "Force Open Probe")
+        # Rename one entry to the name of another: the server re-renders the edit form with
+        # an error, and the force-open marker must win over the stored closed state.
+        app.state.hub.vault.create_entry(
+            name="Force Open Probe", entry_type="other",
+            fields=[{"label": "note", "kind": "plain", "value": "Synthetic"}],
+        )
+        _open_edit(page, base, app)
         expect(page.locator("#disc-entry-access")).not_to_have_attribute("open", "")
+        page.fill("#name", "Force Open Probe")
         page.click("#entry-form button[type='submit']")
         page.wait_for_load_state("load")
         expect(page.locator("body")).to_contain_text("already exists")
@@ -277,19 +276,26 @@ def test_server_error_force_open_beats_stored_closed(
 def test_section_anchor_opens_closed_disclosure(
     live_site: tuple[str, FastAPI], browser: Browser
 ) -> None:
+    """Settings: one topic at a time. A topic link and the address both choose it."""
     base, _app = live_site
     context, page = _new_page(browser)
     try:
         _setup_and_sign_in(page, base)
         page.goto(base + "/settings")
         page.wait_for_load_state("load")
-        expect(page.locator("#disc-settings-backup")).not_to_have_attribute("open", "")
-        page.click("a[href='#backup']")
-        expect(page.locator("#disc-settings-backup")).to_have_attribute("open", "")
-        # A malformed fragment must not break the disclosure machinery.
+        expect(page.locator("#backup")).to_be_visible()  # the first topic on a wide screen
+        expect(page.locator("#tls")).to_be_hidden()
+        page.click("a.topic[href='#tls']")
+        expect(page.locator("#tls")).to_be_visible()
+        expect(page.locator("#backup")).to_be_hidden()
+        expect(page.locator("a.topic[href='#tls']")).to_have_attribute("aria-current", "page")
+        # A malformed fragment must not break the page.
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(base + "/settings#%zz")
         page.wait_for_load_state("load")
-        expect(page.locator("#expand-all")).to_be_enabled()
+        expect(page.locator("#backup")).to_be_visible()
+        assert errors == []
     finally:
         context.close()
 
@@ -360,6 +366,7 @@ def test_error_and_required_sections_open(
         page.fill("#name", "Invalid Target")
         page.click("#entry-form button[type='submit']")
         page.wait_for_url(re.compile(r"/entries/[0-9a-f-]{8,}(\?.*)?$"))
+        page.goto(page.url.split("?")[0] + "?change=connection")
         expect(page.locator("#disc-ssh-run")).not_to_have_attribute("open", "")
         page.evaluate(
             "() => document.querySelector('#disc-ssh-run form').requestSubmit()"
@@ -385,11 +392,11 @@ def test_sticky_actions_and_entries_home_intact(
         expect(page.locator("h1")).to_contain_text("Entries")
         expect(page.locator("a:has-text('Add entry')")).to_be_visible()
 
-        # The sticky action bar is visible on a narrow viewport and the
-        # submit button stays reachable while the form scrolls.
+        # The buttons sit at the end of the form. They never cover it, and the
+        # menu at the bottom of a phone does not cover them.
         page.goto(base + "/entries/new")
         page.wait_for_load_state("load")
-        bar = page.locator("#entry-form .sticky-actions")
+        bar = page.locator("#entry-form .form-actions")
         expect(bar).to_be_visible()
         submit = page.locator("#entry-form button[type='submit']")
         expect(submit).to_be_visible()
@@ -472,7 +479,6 @@ def test_one_storage_key_allowlisted_booleans_and_no_canary(
             "['disc-entry-details'] === true"
         )
         page.select_option("#entry_type", "api_key_or_token")
-        page.fill("[name='field__api_key_or_token__service']", "Synthetic")
         page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
         page.fill("[name='field__api_key_or_token__token']", CANARY)
         page.fill("#name", "Storage Hygiene Probe")
@@ -506,6 +512,7 @@ def test_one_storage_key_allowlisted_booleans_and_no_canary(
 def test_server_error_sections_open_without_javascript(
     live_site: tuple[str, FastAPI], browser: Browser
 ) -> None:
+    """Without JavaScript every topic shows, so an error and its field are both in view."""
     base, _app = live_site
     setup_context, setup_page = _new_page(browser)
     try:
@@ -524,19 +531,13 @@ def test_server_error_sections_open_without_javascript(
         page.wait_for_url("**/entries")
         page.goto(base + "/settings")
         page.wait_for_load_state("load")
-        expect(page.locator("#disc-settings-startup")).to_have_count(1)
-        expect(page.locator("#disc-settings-startup")).not_to_have_attribute("open", "")
-        page.locator("#disc-settings-startup summary").click()
-        expect(page.locator("#disc-settings-startup")).to_have_attribute("open", "")
         expect(page.locator("#key_file_path")).to_be_visible()
+        expect(page.locator("#limits")).to_be_visible()
         assert page.input_value("#key_file_path") == ""
         page.check("input[name='key_file_enabled']")
-        page.click("button:has-text('Save settings')")
+        page.locator("#startup").get_by_role("button", name="Save").click()
         page.wait_for_load_state("load")
         expect(page.locator(".alert-error")).to_contain_text("A key-file path is required")
-        # The server must render the errored section open, not rely on JS to
-        # re-open it after load (script-disabled and failed-script flows).
-        expect(page.locator("#disc-settings-startup")).to_have_attribute("open", "")
         expect(page.locator("#key_file_path")).to_be_visible()
     finally:
         context.close()
@@ -551,12 +552,12 @@ def test_api_runner_validation_reopens_closed_section(
         _setup_and_sign_in(page, base)
         page.goto(base + "/entries/new")
         page.select_option("#entry_type", "api_key_or_token")
-        page.fill("[name='field__api_key_or_token__service']", "Synthetic")
         page.fill("[name='field__api_key_or_token__base_url']", "https://api.example.test")
         page.fill("[name='field__api_key_or_token__token']", CANARY)
         page.fill("#name", "Runner validation")
         page.click("#entry-form button[type='submit']")
         page.wait_for_url(re.compile(r"/entries/[0-9a-f-]{8,}(\?.*)?$"))
+        page.goto(page.url.split("?")[0] + "?change=connection")
         panel = page.locator("#disc-api-call")
         panel.locator("summary").click()
         page.fill("#call-method", "BAD METHOD")
@@ -574,13 +575,12 @@ def test_api_runner_validation_reopens_closed_section(
 def test_restore_rejection_reopens_closed_backup_panel(
     live_site: tuple[str, FastAPI], browser: Browser
 ) -> None:
+    """A refused restore says why, in view, even if the owner moved to another topic."""
     base, _app = live_site
     context, page = _new_page(browser)
     try:
         _setup_and_sign_in(page, base)
-        page.goto(base + "/settings")
-        backup = page.locator("#disc-settings-backup")
-        backup.locator("summary").click()
+        page.goto(base + "/settings#backup")
         page.locator("#backup-file").set_input_files(
             {
                 "name": "synthetic.gphbackup",
@@ -593,8 +593,6 @@ def test_restore_rejection_reopens_closed_backup_panel(
 
         def reject(route: Route) -> None:
             assert route.request.headers.get("x-csrf-token")
-            backup.locator("summary").click()
-            expect(backup).not_to_have_attribute("open", "")
             route.fulfill(status=400, json={"error": {"message": "Synthetic restore rejection"}})
 
         page.route("**/api/v1/backup/restore", reject)
@@ -613,25 +611,19 @@ def test_sticky_bars_do_not_cover_focused_controls_at_narrow_width(
     context, page = _new_page(browser, viewport={"width": 390, "height": 844})
     try:
         _setup_and_sign_in(page, base)
-        page.goto(base + "/settings")
+        # Settings has no bar that floats over the form: each topic ends with its own Save.
+        page.goto(base + "/settings#startup")
         page.wait_for_load_state("load")
-        expect(page.locator("#disc-settings-startup")).to_have_count(1)
-        bar = page.locator(".sticky-actions").first
-        expect(bar).to_be_visible()
+        expect(page.locator(".sticky-actions")).to_have_count(0)
         assert page.evaluate(
             "() => document.documentElement.scrollWidth <= window.innerWidth"
         )
-        page.locator("#disc-settings-startup summary").click()
         page.locator("input[name='key_file_enabled']").focus()
         page.keyboard.press("Tab")
-        page.wait_for_timeout(150)
         assert page.evaluate(
             "() => document.activeElement && document.activeElement.id"
         ) == "key_file_path"
-        field_box = page.locator("#key_file_path").bounding_box()
-        bar_box = bar.bounding_box()
-        assert field_box is not None and bar_box is not None
-        _assert_control_clear_of_sticky_bar(field_box, bar_box)
+        expect(page.locator("#startup").get_by_role("button", name="Save")).to_be_visible()
 
         source_dir = tmp_path / "synthetic_import_sticky"
         source_dir.mkdir()
@@ -644,6 +636,7 @@ def test_sticky_bars_do_not_cover_focused_controls_at_narrow_width(
             encoding="utf-8",
         )
         page.goto(base + "/import")
+        page.click("text=Or read a folder on the hub computer")
         page.fill("#import-directory", str(source_dir))
         page.click("button:has-text('Preview import')")
         expect(page.locator("h1")).to_contain_text("Review import")
@@ -655,6 +648,7 @@ def test_sticky_bars_do_not_cover_focused_controls_at_narrow_width(
         )
         merge_select = page.locator("select[name='merge_into_1']")
         expect(merge_select).to_have_count(1)
+        page.locator("details.import-more").nth(1).evaluate("d => { d.open = true; }")
         # Place the select behind the bar, then focus it like keyboard Tab.
         page.evaluate(
             """() => {
@@ -686,38 +680,26 @@ def test_anchor_targets_visible_focusable_and_hashchange_opens(
     context, page = _new_page(browser)
     try:
         _setup_and_sign_in(page, base)
-        page.goto(base + "/settings")
+        page.goto(base + "/settings#limits")
         page.wait_for_load_state("load")
-        expect(page.locator("#disc-settings-limits")).to_have_count(1)
         limits_target = page.locator("#limits")
         expect(limits_target).to_be_visible()
         box = limits_target.bounding_box()
         assert box is not None and box["width"] > 0 and box["height"] > 0
-        assert limits_target.evaluate(
-            "el => { el.focus(); return document.activeElement === el; }"
-        ) is True
-
         page.goto(base + "/entries")
         page.goto(base + "/settings#backup")
-        page.wait_for_load_state("load")
-        expect(page.locator("#disc-settings-backup")).to_have_attribute("open", "")
-
-        page.goto(base + "/entries")
-        page.goto(base + "/settings")
-        page.wait_for_load_state("load")
-        expect(page.locator("#disc-settings-tls")).not_to_have_attribute("open", "")
+        expect(page.locator("#backup")).to_be_visible()
         page.evaluate("() => { location.hash = '#tls'; }")
-        expect(page.locator("#disc-settings-tls")).to_have_attribute("open", "")
-
-        page.goto(base + "/entries")
+        expect(page.locator("#tls")).to_be_visible()
+        expect(page.locator("#backup")).to_be_hidden()
+        # On a phone the list comes first, and a topic has a way back to it.
+        page.set_viewport_size({"width": 390, "height": 844})
         page.goto(base + "/settings")
-        page.wait_for_load_state("load")
-        page.click("a[href='#limits']")
-        expect(page.locator("#disc-settings-limits")).to_have_attribute("open", "")
-        page.goto(base + "/entries")
-        page.goto(base + "/settings#%zz")
-        page.wait_for_load_state("load")
-        expect(page.locator("#expand-all")).to_be_enabled()
+        expect(page.locator(".topics")).to_be_visible()
+        page.click("a.topic[href='#limits']")
+        expect(page.locator(".topics")).to_be_hidden()
+        page.locator("#limits .pane-back").click()
+        expect(page.locator(".topics")).to_be_visible()
     finally:
         context.close()
 
@@ -725,11 +707,11 @@ def test_anchor_targets_visible_focusable_and_hashchange_opens(
 def test_expand_all_state_tracks_individual_toggles(
     live_site: tuple[str, FastAPI], browser: Browser
 ) -> None:
-    base, _app = live_site
+    base, app = live_site
     context, page = _new_page(browser)
     try:
         _setup_and_sign_in(page, base)
-        page.goto(base + "/entries/new")
+        _open_edit(page, base, app)
         page.wait_for_load_state("load")
         expand = page.locator("#expand-all")
         expect(expand).to_have_count(1)

@@ -340,8 +340,7 @@ def test_entry_detail_shows_secret_exists_badge_and_four_star_placeholder(tmp_pa
         )
         detail = client.get(f"/entries/{entry.id}")
         assert detail.status_code == 200
-        assert "badge-secret-present" in detail.text
-        assert ">exists<" in detail.text
+        assert "Replace secret" in detail.text and ">empty<" not in detail.text
         assert ">****<" in detail.text
         assert SECRET not in detail.text
 

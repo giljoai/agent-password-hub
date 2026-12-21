@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "giljo-agent-password-hub"
 version = "1.0.0rc1"
-description = "GiljoAI Agent Password Hub core library"
+description = "Giljo Agent Password HUB core library"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"

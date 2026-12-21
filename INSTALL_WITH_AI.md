@@ -112,7 +112,7 @@ already exists.
 
 ```dotenv
 # .env beside docker-compose.yml — settings only, never secrets
-COMPOSE_PROJECT_NAME=giljoai-agent-password-hub
+COMPOSE_PROJECT_NAME=giljo-agent-password-hub
 GPH_BIND_IP=127.0.0.1
 GPH_TLS_HOSTNAME=localhost
 ```
@@ -139,6 +139,20 @@ those persisted settings the recreated container binds loopback only or targets
 a new project. If the installation is only used on the hub host, leave the
 loopback default.
 
+A hub set up before the product was renamed must keep its old project name
+(often `giljoai-agent-password-hub`). A new project name makes Docker create
+new empty volumes, and the hub then looks empty. Agents connected under an
+older MCP server name keep working; that name is only a label in the client.
+
+**Automatic backup (optional, off by default):** ask the owner if the hub must save an
+encrypted backup each night, and to which folder. Prefer a folder on a different machine.
+The folder must be separate from the vault data and the key file. On Linux it must belong
+to user id 10001. A network share must be connected on the host before the container
+starts. Changes to folders, mounts and owners need the owner's approval. Then add
+`GPH_BACKUP_HOST_DIR` with the full path to `.env`. Follow
+[docs/quickstart.md](docs/quickstart.md#automatic-backup). Tell the owner to keep the
+password and the recovery key outside the hub and outside that folder.
+
 From the verified install folder, define the durable invocation once and keep this
 shell for install, bootstrap, restart and cleanup. Keep `project` matching
 `COMPOSE_PROJECT_NAME` in `.env`, and reuse the existing project name when
@@ -146,7 +160,7 @@ migrating:
 
 ```bash
 ctx=default  # replace with the verified local context; prefix docker with sudo if needed
-project="giljoai-agent-password-hub"   # must match COMPOSE_PROJECT_NAME in .env; reuse existing name when migrating
+project="giljo-agent-password-hub"   # must match COMPOSE_PROJECT_NAME in .env; reuse existing name when migrating
 dc=(docker --context "$ctx" compose --env-file "$PWD/.env" -p "$project" -f "$PWD/docker-compose.yml")
 "${dc[@]}" config
 ```
@@ -155,7 +169,7 @@ Windows PowerShell equivalent (use the verified context and project):
 
 ```powershell
 $ctx = 'desktop-linux'
-$project = 'giljoai-agent-password-hub'
+$project = 'giljo-agent-password-hub'
 $dc = @('--context', $ctx, 'compose', '--env-file', (Join-Path $PWD '.env'),
         '-p', $project, '-f', (Join-Path $PWD 'docker-compose.yml'))
 docker @dc config
@@ -171,7 +185,9 @@ Inspect `"${dc[@]}" config` before starting. Require `name` to match the
 persisted `COMPOSE_PROJECT_NAME`, `host_ip` to be `127.0.0.1` (default) or the
 exact approved private IPv4 address, secure MCP, the expected
 `GPH_TLS_HOSTNAME`, fresh or expected project/volume/network names, volumes
-mounted at `/data` and `/keyfile`, and the expected image. Stop if a wildcard or
+mounted at `/data` and `/keyfile`, and the expected image. At `/backup`, require the
+approved host folder as a `bind` mount if the owner chose one; otherwise the empty
+`gph-backup` volume and an empty `GPH_BACKUP_HOST_DIR`. Stop if a wildcard or
 public host IP appears, or if the project or volumes overlap another
 installation. Check for the fixed container name, previous project volumes,
 the image tag and port conflicts using local metadata only. Never replace an
@@ -198,7 +214,7 @@ tag. Never silently substitute a different build after a failed check. Then:
 ```bash
 "${dc[@]}" up -d --no-build --pull never
 "${dc[@]}" port hub 8443
-ca_file="$PWD/giljoai-password-hub-ca.crt"
+ca_file="$PWD/giljo-aph-ca.crt"
 [ ! -e "$ca_file" ] || { echo "Refusing to overwrite existing CA file: $ca_file" >&2; exit 1; }
 for attempt in $(seq 1 30); do
   "${dc[@]}" cp hub:/data/tls/ca.crt "$ca_file" 2>/dev/null && break
@@ -210,7 +226,7 @@ done
 Confirm `port hub 8443` returns `127.0.0.1:8443` for the default install or the
 exact approved private IPv4 with port `8443`. Verify `/healthz` over trusted
 HTTPS at the endpoint workstations will use (for a default loopback install,
-`https://127.0.0.1:8443/healthz` with `--cacert ./giljoai-password-hub-ca.crt`).
+`https://127.0.0.1:8443/healthz` with `--cacert ./giljo-aph-ca.crt`).
 Expect `{"status":"ok","locked":true}`. Keep the context, project, files,
 `.env`, CA and exact origin together. Never expose the hub publicly or disable
 TLS verification.
@@ -259,16 +275,16 @@ printf '%q ' "${dc[@]}" exec hub /opt/venv/bin/python -m password_hub.bootstrap
 ```
 
 For example, with Docker context `default`, checkout
-`/home/owner/giljoai-agent-password-hub`, and project
-`giljoai-agent-password-hub`, the printed owner-only command is:
+`/home/owner/giljo-agent-password-hub`, and project
+`giljo-agent-password-hub`, the printed owner-only command is:
 
 ```bash
-docker --context default compose --env-file /home/owner/giljoai-agent-password-hub/.env -p giljoai-agent-password-hub -f /home/owner/giljoai-agent-password-hub/docker-compose.yml exec hub /opt/venv/bin/python -m password_hub.bootstrap
+docker --context default compose --env-file /home/owner/giljo-agent-password-hub/.env -p giljo-agent-password-hub -f /home/owner/giljo-agent-password-hub/docker-compose.yml exec hub /opt/venv/bin/python -m password_hub.bootstrap
 ```
 
 Wait for confirmation and verify unlocked health. Do not restart the hub
-simply to test a client: that locks the vault again. A hub reboot requires
-private unlock by design. Never run bootstrap or restart against an existing hub.
+simply to test a client: a restart signs out every browser and, by default,
+leaves the vault locked until the owner signs in privately. Never run bootstrap or restart against an existing hub.
 
 ## 5. Client, automatic install report and cleanup
 
@@ -278,7 +294,7 @@ specified another. Reuse the approved plan:
 
 - exact approved configuration scope (project file or global file/profile)
   including its path;
-- exact unique server name/namespace (the template name `giljo-password-hub`
+- exact unique server name/namespace (the template name `giljo_aph`
   is an example only);
 - exact endpoint including scheme, host, port and `/mcp` path;
 - TLS identity (hostname or private IP) and verified CA for that endpoint.
@@ -322,8 +338,8 @@ Never exercise a one-time link to test connectivity.
 
 **First, ask for the setup prompt.** Give the verified hub address and say:
 
-> Sign in privately. Go to **Agent tokens** and click **Connect an agent**.
-> Choose the harness you're working in, click **Copy setup prompt**, and
+> Sign in privately. Go to **Connected tools** and click **Connect a tool**.
+> Choose the tool you're working in, click **Copy setup prompt**, and
 > paste the setup prompt here. Leave that panel open. Don't create a token yet.
 
 Pause here. Do not skip ahead to token creation or pairing. If the owner
@@ -336,17 +352,18 @@ again. Keep the approved target and use the installed client's documentation.
 2. Prepare persistent trust and private storage for the process that runs
    MCP. Once the checks pass and the private input is ready, say:
 
-   > Return to the **Copy agent prompts** panel. Click **Create agent token**
+   > Return to the **Connect a tool** panel. Click **Create agent token**
    > directly below **Copy setup prompt**. Review access, click **Create token**,
    > then **Copy token**. Paste it only in the private input, never in chat.
 
    The chosen harness is already selected. If the panel was closed, reopen
-   **Agent tokens → Connect an agent**, choose the same harness and continue
+   **Connected tools → Connect a tool**, choose the same tool and continue
    without copying the setup prompt again. Empty vaults need no entries or
    extra permissions. Keep all
    private screens, tokens, logs and raw configuration out of agent tools.
    Never put the raw token in config, arguments, source or chat. If exposed,
-   stop and have the owner revoke and replace it privately.
+   stop and have the owner stop that tool (**Stop this tool**) and connect it
+   again privately.
 3. Merge only the approved server after both trust and storage are ready.
    Preserve unrelated settings and comments. Arrange a normal restart in
    the approved window. Before interrupting the installer, save a secret-free
@@ -425,7 +442,8 @@ limit this report to the confirmed client-side information already known
   scoped profile path, and backup path if created;
 - Compose project name and Docker context;
 - volumes: actual project-prefixed names for `gph-data` and `gph-keyfile`, with
-  their `/data` and `/keyfile` mounts;
+  their `/data` and `/keyfile` mounts, and at `/backup` the backup folder on the host or
+  the unused `gph-backup` volume;
 - endpoint: exact owner-confirmed HTTPS origin (loopback default or approved
   private IPv4) and port;
 - trust scope: scoped client profile/CA file versus per-OS trust store, with CA
@@ -445,7 +463,8 @@ the TLS private key, full configuration or sensitive results in the report or
 chat. Mark unknown details as unverified.
 
 **Cleanup:** Never uninstall or remove volumes during setup. For client
-removal, first revoke that token privately, remove only its approved MCP
+removal, first have the owner choose **Stop this tool** on its page under
+**Connected tools**, remove only its approved MCP
 entry, and check for other users of the CA. Only unset service trust if the
 setting still matches the exact helper path, it was added by this install
 and no other connection depends on it. With removal approval, remove the

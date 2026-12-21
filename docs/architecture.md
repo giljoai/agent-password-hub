@@ -1,6 +1,6 @@
 # Architecture and observed compatibility
 
-This document describes how GiljoAI Agent Password Hub is built and what has
+This document describes how Giljo Agent Password HUB is built and what has
 actually been observed working. It is written for the owner evaluating the hub
 and for contributors. Compatibility claims are limited to what was exercised;
 anything not run is marked NOT RUN rather than assumed.
@@ -33,7 +33,9 @@ non-root uid/gid 10001; the compose files (`docker-compose.yml`,
 `no-new-privileges` for the container.
 The container keeps state in two named volumes: `gph-data` at `/data` (the
 encrypted database, its keyring and the generated TLS material) and
-`gph-keyfile` at `/keyfile` (the opt-in unattended-start key file). Only port
+`gph-keyfile` at `/keyfile` (the opt-in startup key file). At `/backup` it has the backup
+folder that the owner chose, or else the empty volume `gph-backup`, which the hub does
+not use. Only port
 8443 (HTTPS) is exposed.
 
 ## Components
@@ -48,6 +50,137 @@ raises `HUB_LOCKED`. The database key is wrapped twice, by the owner password
 (Argon2id) and by the recovery key (HKDF-SHA256), with both envelopes stored in
 a separate keyring file (mode 0600) so unlock can unwrap the key before the
 database opens. Migrations are versioned SQL files applied transactionally.
+
+At process start the hub makes one attempt to open the vault with the key file at
+`GPH_KEY_FILE_PATH` (`HubState.open_at_startup`). There is no timer and no second
+attempt after **Lock**. The setting that allows this is stored inside the
+encrypted database, so the hub can read it only after the key fits. If the setting
+is off, the hub closes the database again and stays locked. Any pending migration
+has then already run. Every failure leaves the hub running with a locked vault.
+With `GPH_INSECURE_MCP` on, the hub makes no attempt. Opening a locked vault, by
+key file or password, deletes all stored owner sessions in the same transaction as
+the activity record. If that fails, the vault stays locked.
+
+A restore record that cannot be repaired does not stop the process, and neither does
+key data without its database. `Vault` starts locked, and `Vault.check_files` refuses
+every attempt to open, create or recover until the files are in order.
+`Vault.blocked_by` gives the reason, and `Vault.first_run` is false, so first-run setup
+is not offered. `Database.use` turns a busy database into
+`DB_BUSY`, a disk that is full or fails into `DISK_FULL` or `DISK_ERROR`, and a connection
+that Lock closed into `HUB_LOCKED`; other database errors stay internal errors. After `call_api` or `ssh_run` sent something, a failed record
+becomes `ACTION_NOT_RECORDED` (`RemoteAction`), so nobody is told to try again. A
+one-time link and its activity record are written in one transaction, and so is every
+other change with its record (`Vault.change`).
+
+On a full disk a signed-in owner can still read every page and press **Lock**. Pages that
+only read write nothing but the time of the last visit, and if that fails, the
+`SessionService` still has it in memory. Sign-out works too: a session that memory does not
+know is over, also if its row is still there. Each signed-in page then shows a warning until a change
+is saved again. Sign-in must write, so it is refused with the reason.
+
+### Files of a stopped restore (`backup.py`)
+
+A restore that is killed leaves files named `.restore-*` beside the vault. At the next
+process start (`HubState.open_at_startup`), `delete_old_restore_files` deletes them:
+
+- `.restore-XXXXXXXX.json`, `.restore-XXXXXXXX.db` (also with `-journal`, `-wal` or `-shm`)
+  and `.restore-backup-XXXXXXXX.bak`, with exactly eight characters from `a-z`, `0-9` and `_`.
+- Only normal files, only in the folder of the vault, and only if the database and its key
+  data are both there.
+- Never while any `*.restore.json` record is in that folder, also not one of another vault.
+- Never while a restore runs. A restore holds a shared lock (`flock`) on the folder itself,
+  from before its first file until it ends. The cleanup needs the exclusive lock and does not
+  wait for it. The lock also works between processes and containers on one host, and ends
+  with the process. On a file system without such locks, nothing is deleted.
+
+### Log of unexpected errors (`errors.py`)
+
+The text of an error can quote a value. `type_and_place` gives what the log may say, such as
+`RuntimeError at vault.py:812`. The app uses it for its own log lines. At start it also adds a
+filter to all log handlers of the process, because the MCP library, uvicorn and asyncio log
+an unexpected error with its full text.
+
+### Threads, waiting and locks (`workers.py`, `db.py`, `vault.py`)
+
+Nothing that can wait runs on the event loop: no database, file, password hash or lock.
+Such work runs in worker threads, in separate groups of places:
+
+| Places | Used by |
+|---|---|
+| `LOCK`, 2 | Only **Lock** |
+| `ENTRANCE`, 12 | The sign-in and recovery pages and routes, and the static files they need |
+| `AGENTS`, 20 | MCP token checks and tools |
+| `LINKS`, 8 | One-time links and deposits, which need no token |
+| Default, 40 | Everything else: website, owner API, restore, import |
+
+If a group is full, the next call waits for a free place. Async code with several steps
+(`call_api`, `ssh_run`, restore) uses a thread for each step. The steps of `call_api` and
+`ssh_run` also finish if the caller gives up, so an action that ran keeps its record.
+
+A vault has one database connection, and one caller uses it at a time. If another process
+holds the database, a call waits about 5 seconds and then answers `DB_BUSY`. It waits in
+short steps. Between the tries to start a change, other callers can use the connection to
+read. **Lock** ends every wait at once, and these calls answer `HUB_LOCKED`. A change that
+already began may finish first. Lock and the sign-in page check the session in memory
+(`SessionService.recall`), so they need no database at all.
+
+Nobody who is not signed in can make a website or owner API route wait for the database or
+take an upload: an unknown session is refused from memory, and so is a sign-in above the
+limit.
+
+A request can wait between the check of its owner and its work. `SessionService.bind`
+therefore ties the request, with all its threads, to the session, the `Vault` and its session
+epoch. `Vault._require_unlocked`, which every step needs, refuses it with `HUB_LOCKED` after
+Lock, recovery, restore or sign-out, also if the owner signed in again meanwhile. Only the
+record of an action that already ran is saved in that case (`for_any_session`). For agents,
+the step that loads a secret checks the token again. `call_api` and `ssh_run` check it once
+more right before they send something. What is on its way then, a revoke cannot stop.
+
+Locks are always taken in this order, from top to bottom:
+
+1. `owner_api._RESTORE_REQUEST`: one restore request at a time. A restore retires the old
+   `Vault` object, so no sign-in can open files that are being replaced, and puts a new one in
+   its place at every end.
+2. `backup._RESTORE_LOCK`: whoever replaces vault files (restore, setup, recovery, password
+   change). Or `vault._KEY_FILE_LOCK`: whoever changes a key file. Nobody holds both.
+3. The state lock of the `Vault`: opening, locking and replacing keys. No password hash and
+   no key-file work runs under it, and no change in the database of an open vault.
+4. The lock of its `Database`.
+
+A key-file folder can hang. Then only the one change that uses it hangs. A second change
+gives up after 5 seconds, and opening the vault waits half a second for the cleanup of that
+folder. Settings waits as long to compare two paths. If **Lock**, a recovery or a restore comes during a change, the hub can save nothing
+more for that change. It removes the new key file again, as after any other failure. Settings
+can then name a path without a file until the next save.
+
+### Automatic backup (`backup_job.py`)
+
+If `GPH_BACKUP_DIR` is set, the app starts one daemon thread (`BackupJob`) and stops it at
+shutdown. Compose mounts the folder from `GPH_BACKUP_HOST_DIR` at `/backup` and passes the
+setting on. The entrypoint sets `GPH_BACKUP_DIR=/backup` only if it is not empty. The thread looks at the clock once a minute. `Vault.wake_backups`
+wakes it after every open and password change.
+
+- A backup is due if the last good one is older than the latest 02:00 UTC, or if the key
+  envelopes changed since then, or if one began and was not good. After a failure the next try is one hour later, or at the
+  next wake-up.
+- The steps are: write to the vault first, check the folder and its marker file, make the
+  backup, write a temporary file, sync, read back, decrypt, compare, rename, record, delete
+  old files. `backup.py` supplies the format and the check with the key of the vault.
+- The thread holds no lock of the vault while it uses the folder, so a share that hangs
+  does not hold up sign-in, **Lock** or agents. Pages read the saved state and never touch
+  the folder. A separate lock allows one backup at a time.
+- The state is one JSON row in `meta` (`automatic_backup`): the hub id, the folder id, the
+  time of the last good backup, a hash of its key envelopes, if a backup is unfinished and
+  the last reason for a failure. A restore replaces it: the
+  restored vault gets a new id and writes nothing before the owner confirms the folder. So a
+  copy never deletes the files of the hub that it came from.
+- The time in a new name is now, or one second after the latest name of this hub that is not
+  more than a minute ahead. So the newest name has the newest password, also after a small
+  correction of the clock, and one wrong clock does not move all later names.
+- For each of the newest 14 UTC dates with a backup, the newest file stays. The new file
+  always stays. Only normal files whose name matches this hub's id exactly are deleted.
+- The folder check uses the mount table, so it also finds an overlap with the vault data
+  behind two different mounts.
 
 ### Owner HTTP API (`owner_api.py`, `api_schemas.py`)
 
@@ -79,7 +212,7 @@ supported protocol versions.
 `use_secret` issues a link bound to one field, the requesting token and the
 MCP request source address. Redemption at `GET /t/{token}` returns the bare
 value once as `text/plain` with `Cache-Control: no-store`; reuse, expiry,
-wrong source address or a revoked token returns HTTP 410 with no detail and a
+wrong source address or a revoked or ended token returns HTTP 410 with no detail and a
 value-free activity warning. Link tokens are 256 bits of randomness stored only
 hashed, with a default 60-second lifetime the owner can set between 15 and 300
 seconds.
@@ -139,8 +272,10 @@ server certificate under `/data/tls` covering `localhost`, the configured
 `GPH_TLS_HOSTNAME` (as a DNS name or IP SAN), `127.0.0.1` and `::1`; other LAN
 addresses need an owner-supplied certificate mounted read-only. The entrypoint
 validates the environment, fails closed on insecure cookie mode or missing or
-mismatched TLS material, and starts uvicorn over HTTPS with access logging
-disabled so one-time fetch URLs never land in logs. The image bundles the
+mismatched TLS material, only warns about an unsafe key file, and starts uvicorn over HTTPS with access logging
+disabled so one-time fetch URLs never land in logs. At a stop, requests get 4 seconds to
+end. Then uvicorn cancels them, and `call_api` and `ssh_run` record what they already sent,
+before Docker kills the process after 10 seconds. The image bundles the
 licence, generated dependency notices (`/app/NOTICES.txt`) and checksums
 (`/app/SHA256SUMS`).
 
@@ -166,8 +301,8 @@ The stated limit applies across all three: the hub prevents **accidental
 disclosure** in chats, transcripts and logs. It does not protect against a
 malicious agent with shell access on a workstation, a compromised endpoint, or
 anyone who obtains an unlock credential. Possessing the encrypted data volume
-alone does not unlock it. The owner password, recovery key or enabled key file
-can restore access.
+alone does not open it. Together with the owner password, the recovery key or the
+key file, it does.
 See [SECURITY.md](../SECURITY.md) for the full model and limits.
 
 ## Network behavior
@@ -175,7 +310,8 @@ See [SECURITY.md](../SECURITY.md) for the full model and limits.
 The hub makes zero hub-initiated outbound connections at startup, while idle,
 on edits, on searches and on fetch redemption. Outbound traffic happens only
 on an explicit owner or agent `call_api`, `ssh_run` or Test-connection action
-to a stored host. The website loads no hosted scripts, fonts or analytics, and
+to a stored host. The automatic backup writes to a mounted folder. If that folder is a
+network share, the host makes the connection, not the hub. The website loads no hosted scripts, fonts or analytics, and
 the offline Help page makes no non-same-origin requests. The acceptance smoke
 script patches `socket.socket.connect` and asserts an empty outbound record
 across those flows (`startup_no_outbound`, `idle_edit_search_fetch_no_outbound`,
@@ -195,9 +331,9 @@ prints each named check) with the offline Help and browser checks observed
 | Area | Observed result |
 |---|---|
 | Repository gates | `ruff check .` and strict `mypy src tests` must pass with zero errors; full pytest suite must pass with coverage above the 80% floor (see [CONTRIBUTING.md](../CONTRIBUTING.md)) |
-| Container | `docker build` and `docker run` on Linux Docker 29.10.2: starts locked, `GET /healthz` returns `{"status":"ok","locked":true}` over verified TLS; secure cookies observed on unlock; `/app` licence, notices and checksums verified |
+| Container | `docker build` and `docker run` on Linux Docker 29.10.2: a new container starts locked, `GET /healthz` returns `{"status":"ok","locked":true}` over verified TLS; secure cookies observed on unlock; `/app` licence, notices and checksums verified |
 | Compose | `docker compose config` validates both compose files; the test install binds an available loopback port |
-| Acceptance smoke | `scripts/acceptance_smoke.py` passed all 39 named checks on Linux x86_64. The synthetic checks cover canary non-disclosure, no hub-initiated outbound traffic in the observed flows, loopback bootstrap, one-time address-bound fetch, revocation, locked restart, recovery and backup/restore. Replacing an existing vault requires explicit confirmation; a rejected restore preserves the existing data. |
+| Acceptance smoke | `scripts/acceptance_smoke.py` passed all 47 named checks on Linux x86_64 (2026-12-19). The synthetic checks cover canary non-disclosure, no hub-initiated outbound traffic in the observed flows, loopback bootstrap, one-time address-bound fetch, revocation, restart with an unsafe key file (stays locked) and with a valid one (agent search works, the website still asks for the password), recovery and backup/restore. Replacing an existing vault requires explicit confirmation; a rejected restore preserves the existing data. |
 | Offline Help | `/help` serves the packaged Markdown before bootstrap, while locked, signed out and signed in, with zero non-same-origin requests; copy buttons write the exact catalog text in headless Chromium |
 | MCP endpoint | Bearer auth, token scoping and revocation, `HUB_LOCKED` errors and the five tools covered by the pytest suite over real Streamable HTTP |
 
@@ -322,8 +458,8 @@ harness on a station before relying on it there.
 
 ## About the screenshots in this repository
 
-The two screenshots under `docs/assets/` were captured on 2026-12-18 from the
-real application running on this Linux x86_64 host: the app was started
+The two screenshots under `docs/assets/` were captured on 2026-12-19 from the
+real application running on a Linux x86_64 host: the app was started
 in-process on `127.0.0.1` from a checkout of this repository with a throwaway
 synthetic vault in a temporary directory, and the pages were rendered by
 headless Chromium driven by Playwright. The captured pages are the offline

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -12,7 +14,7 @@ from typing import Any
 
 import sqlcipher3
 
-from .errors import HubError
+from .errors import DatabaseBusyError, HubError, HubLockedError, VaultDiskError
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 MIGRATION_FILES = (
@@ -23,12 +25,42 @@ MIGRATION_FILES = (
     "005_deposit_invalidations.sql",
     "006_owner_discovery.sql",
     "007_token_client.sql",
+    "008_token_end.sql",
 )
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
+
+# How long a call waits while another process uses the database, and in which steps.
+BUSY_SECONDS = 5.0
+BUSY_STEP_SECONDS = 0.02
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
 
 
 def utcnow() -> str:
-    return datetime.now(UTC).isoformat()
+    return now().isoformat()
+
+
+def _main_code(exc: BaseException | None) -> int | None:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code & 0xFF if isinstance(code, int) else None
+
+
+def _is_busy(exc: BaseException) -> bool:
+    return _main_code(exc) == int(sqlcipher3.SQLITE_BUSY)
+
+
+def disk_error(exc: BaseException | None) -> VaultDiskError | None:
+    """The clear error if the disk is the reason, else None."""
+    if isinstance(exc, VaultDiskError):
+        return exc
+    code = _main_code(exc)
+    if code in (sqlcipher3.SQLITE_IOERR, sqlcipher3.SQLITE_CANTOPEN, sqlcipher3.SQLITE_READONLY):
+        return VaultDiskError(full=False)
+    no_space = isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)
+    full = no_space or code == sqlcipher3.SQLITE_FULL
+    return VaultDiskError(full=True) if full else None
 
 
 def connect_encrypted(db_path: Path | str, db_key: bytes) -> Any:
@@ -41,11 +73,23 @@ def connect_encrypted(db_path: Path | str, db_key: bytes) -> Any:
     conn.row_factory = sqlcipher3.Row
     conn.execute(f"PRAGMA key = \"x'{db_key.hex()}'\"")
     conn.execute("PRAGMA foreign_keys = ON")
+    # Deleted values are overwritten in the file, not only marked as free space.
+    conn.execute("PRAGMA secure_delete = ON")
     try:
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
     except Exception as exc:  # pragma: no cover - defensive
         conn.close()
-        raise HubError("Failed to open encrypted database", code="DB_OPEN_FAILED") from exc
+        if _is_busy(exc):
+            raise DatabaseBusyError() from exc
+        if (disk := disk_error(exc)) is not None:
+            raise disk from exc
+        # Only this error means that the key does not fit. An unreadable database
+        # says nothing about the key.
+        rejected = getattr(exc, "sqlite_errorcode", None) == sqlcipher3.SQLITE_NOTADB
+        raise HubError(
+            "Failed to open encrypted database",
+            code="DB_KEY_REJECTED" if rejected else "DB_OPEN_FAILED",
+        ) from exc
     return conn
 
 
@@ -159,45 +203,138 @@ def run_migrations(conn: Any) -> int:
         raise
 
 
+class _BusyWait:
+    """Waits for another process in short steps, so that Lock can end the wait.
+
+    An object of its own, because the connection keeps it as its busy handler.
+    """
+
+    def __init__(self) -> None:
+        self.closing = False
+        self.starting = False  # Database._begin waits by itself
+        self.queued = 0.0  # the caller already waited this long for the connection
+        self._until = 0.0
+
+    def deadline(self) -> float:
+        until = time.monotonic() + BUSY_SECONDS - self.queued
+        self.queued = 0.0
+        return until
+
+    def again(self, tries: int) -> bool:
+        """SQLite asks this whenever the database is busy. False gives up."""
+        if self.starting or self.closing:
+            return False
+        if tries == 0:
+            self._until = self.deadline()
+        if time.monotonic() >= self._until:
+            return False
+        time.sleep(BUSY_STEP_SECONDS)
+        return True
+
+
 class Database:
     """Thin wrapper around a keyed SQLCipher connection with lock guarding."""
 
     def __init__(self, db_path: Path | str, db_key: bytes):
         self.path = Path(db_path)
-        self._lock = threading.RLock()
+        self._lock = threading.Condition()  # with an RLock
+        self._closed = False
+        self._depth = 0  # more than 0 inside another ``use``
+        self._wait = _BusyWait()
+        self.disk_problem: VaultDiskError | None = None  # until a change is saved again
         self.conn = connect_encrypted(self.path, db_key)
-        self.schema_version = run_migrations(self.conn)
+        self.conn.set_busy_handler(self._wait.again)
+        try:
+            with self.use() as conn:
+                self.schema_version = run_migrations(conn)
+        except Exception:
+            self.close()
+            raise
+
+    @contextmanager
+    def use(self) -> Iterator[Any]:
+        """The connection, for one caller at a time.
+
+        Lock closes the connection, so a request that still holds this object gets the
+        normal locked answer. Only a busy database and a disk that is full or fails are
+        translated; every other database error stays what it is.
+        """
+        asked = time.monotonic()
+        with self._lock:
+            # A change that already began may finish before the connection is closed.
+            if self._closed or (self._wait.closing and not self.conn.in_transaction):
+                raise HubLockedError()
+            if self._depth == 0:
+                self._wait.queued = time.monotonic() - asked
+            self._depth += 1
+            try:
+                yield self.conn
+            except sqlcipher3.OperationalError as exc:
+                if _is_busy(exc):
+                    raise (HubLockedError if self._wait.closing else DatabaseBusyError)() from exc
+                if (disk := disk_error(exc)) is not None:
+                    self.disk_problem = disk
+                    raise disk from exc
+                raise
+            finally:
+                self._depth -= 1
 
     @contextmanager
     def transaction(self) -> Iterator[Any]:
-        with self._lock:
+        with self.use():
             started = False
             try:
                 if not self.conn.in_transaction:
-                    self.conn.execute("BEGIN IMMEDIATE")
+                    self._begin()
                     started = True
                 yield self.conn
                 if started:
                     self.conn.commit()
+                    self.disk_problem = None
             except Exception:
                 if started:
                     self.conn.rollback()
                 raise
 
+    def _begin(self) -> None:
+        """Start a write. While another process writes, other callers get the connection
+        between the tries: they can still read. So never call this inside ``use`` after
+        reading something that must not change meanwhile."""
+        until = self._wait.deadline()
+        while True:
+            self._wait.starting = True
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                return
+            except sqlcipher3.OperationalError as exc:
+                if not _is_busy(exc) or time.monotonic() >= until:
+                    raise
+            finally:
+                self._wait.starting = False
+            # For whoever gets the connection now, this caller is not there.
+            depth, self._depth = self._depth, 0
+            self._lock.wait(BUSY_STEP_SECONDS)
+            self._depth = depth
+            if self._wait.closing:
+                raise HubLockedError()
+
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[Any]:
-        with self._lock:
-            return list(self.conn.execute(sql, params).fetchall())
+        with self.use() as conn:
+            return list(conn.execute(sql, params).fetchall())
 
     def query_one(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
-        with self._lock:
-            return self.conn.execute(sql, params).fetchone()
+        with self.use() as conn:
+            return conn.execute(sql, params).fetchone()
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
         with self.transaction() as conn:
             return conn.execute(sql, params)
 
     def close(self) -> None:
+        """Whoever waits for another process gives up now."""
+        self._wait.closing = True
         with self._lock, contextlib.suppress(Exception):
+            self._closed = True
             self.conn.close()
 
     def dump_tables(self) -> dict[str, list[dict[str, Any]]]:
@@ -218,8 +355,8 @@ class Database:
             "deposit_invalidations",
         ]
         out: dict[str, list[dict[str, Any]]] = {}
-        with self._lock:
+        with self.use() as conn:
             for table in tables:
-                rows = self.conn.execute(f"SELECT * FROM {table}").fetchall()
+                rows = conn.execute(f"SELECT * FROM {table}").fetchall()
                 out[table] = [dict(r) for r in rows]
         return out

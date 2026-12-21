@@ -1,9 +1,17 @@
-{% macro drawer(id, title, eyebrow) %}
+{% macro steps(now) %}
+{# The five steps of connecting a tool. The words stay for screen readers on a phone. #}
+<ol class="steps" aria-label="Step {{ now }} of 5">
+  {% for name in ['Choose', 'Prepare', 'Access', 'Token', 'Check'] %}
+  <li class="{{ 'done' if loop.index < now else 'now' if loop.index == now else '' }}"{% if loop.index == now %} aria-current="step"{% endif %}><i>{% if loop.index < now %}<span class="mdi mdi-check" aria-hidden="true"></span><span class="visually-hidden">Done:</span>{% else %}{{ loop.index }}{% endif %}</i><span class="step-name">{{ name }}</span></li>
+  {% endfor %}
+</ol>
+{% endmacro %}
+{% macro drawer(id, title, eyebrow, step=none) %}
 <dialog id="{{ id }}" class="drawer" aria-labelledby="{{ id }}-title">
   <header>
     <div><small>{{ eyebrow }}</small><h2 tabindex="-1" id="{{ id }}-title">{{ title }}</h2></div>
     <button class="btn drawer-close" type="button" data-close aria-label="Close"><span class="mdi mdi-close" aria-hidden="true"></span></button>
   </header>
-  <div class="drawer-content form-stack">{{ caller() }}</div>
+  <div class="drawer-content form-stack">{% if step %}{{ steps(step) }}{% endif %}{{ caller() }}</div>
 </dialog>
 {% endmacro %}

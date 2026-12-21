@@ -1,4 +1,4 @@
-"""Streamable HTTP MCP server for the GiljoAI Agent Password Hub.
+"""Streamable HTTP MCP server for the Giljo Agent Password HUB.
 
 The server exposes discovery tools (``search``, ``get_entry``) and hub-side use tools
 (``use_secret``, ``call_api``, ``ssh_run``). No tool ever returns a secret value.
@@ -8,8 +8,11 @@ every tool call against the core token store.
 
 from __future__ import annotations
 
+import contextlib
+import inspect
 import json
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from typing import Annotated, Any, cast
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -23,13 +26,20 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .discovery import entry_ip_address
-from .errors import HubError, HubLockedError, TokenError, ValidationError
+from .errors import (
+    DatabaseBusyError,
+    HubError,
+    HubLockedError,
+    ValidationError,
+    VaultDiskError,
+)
 from .hub_state import HubState
 from .settings import DEFAULT_SERVER_INSTRUCTIONS
 from .tokens import insecure_mcp_enabled
 from .types import get_type
+from .workers import AGENTS
 
-MCP_SERVER_NAME = "giljo-agent-password-hub"
+MCP_SERVER_NAME = "giljo_aph"
 MCP_SERVER_VERSION = "0.3.0a1"
 # Versioned MCP tool contract. The five discovery/use tools are unchanged; the four
 # scoped maintenance tools are additive and default-off through owner grants.
@@ -136,7 +146,7 @@ def _auth(
         return hub, request, "", headers.get("host", ""), _client_ip(request)
     if verify_unlocked:
         try:
-            hub.vault.verify_token(raw_token)
+            hub.vault.verify_token(raw_token, source_address=_client_ip(request))
         except HubLockedError as exc:
             raise ToolError(f"{exc.code}: {exc.message}") from None
         except HubError as exc:
@@ -288,7 +298,18 @@ def create_mcp_server() -> MCPServer:
         log_level="ERROR",
     )
 
-    @server.tool(
+    def tool(name: str, **options: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        """Register a tool. A normal function runs in a worker thread, because it waits
+        for the database. An async one has to use AGENTS for each such step itself."""
+
+        def register(func: Callable[..., Any]) -> Callable[..., Any]:
+            return server.tool(name=name, **options)(
+                func if inspect.iscoroutinefunction(func) else AGENTS(func)
+            )
+
+        return register
+
+    @tool(
         name="search",
         description=(
             "Forgiving, case-insensitive search over entry names, aliases, descriptions, "
@@ -296,7 +317,7 @@ def create_mcp_server() -> MCPServer:
             "values, including the explicit last-known ip_address field when set."
         ),
     )
-    async def search(query: str, ctx: Context[Any, Any]) -> str:
+    def search(query: str, ctx: Context[Any, Any]) -> str:
         hub, _request, raw_token, _host, source_ip = _auth(ctx)
         try:
             entries = hub.vault.agent_search(raw_token, query, source_address=source_ip)
@@ -307,7 +328,7 @@ def create_mcp_server() -> MCPServer:
             sort_keys=True,
         )
 
-    @server.tool(
+    @tool(
         name="get_entry",
         description=(
             "Return the full non-secret detail of one active entry: plain fields, field "
@@ -315,7 +336,7 @@ def create_mcp_server() -> MCPServer:
             "ip_address value and how to use it. Secret values are never returned."
         ),
     )
-    async def get_entry(entry: str, ctx: Context[Any, Any]) -> str:
+    def get_entry(entry: str, ctx: Context[Any, Any]) -> str:
         hub, _request, raw_token, _host, source_ip = _auth(ctx)
         try:
             found = hub.vault.agent_get_entry(raw_token, entry, source_address=source_ip)
@@ -323,7 +344,7 @@ def create_mcp_server() -> MCPServer:
             raise _hub_error_as_tool_error(exc) from None
         return json.dumps(_entry_detail_payload(found), sort_keys=True)
 
-    @server.tool(
+    @tool(
         name="use_secret",
         description=(
             "Issue a one-time fetch link for a field of a fetch-enabled active entry. "
@@ -332,7 +353,7 @@ def create_mcp_server() -> MCPServer:
             "The secret value is not returned."
         ),
     )
-    async def use_secret(entry: str, field: str, shell: str, ctx: Context[Any, Any]) -> str:
+    def use_secret(entry: str, field: str, shell: str, ctx: Context[Any, Any]) -> str:
         hub, request, raw_token, _host, source_ip = _auth(ctx)
         if shell not in VALID_SHELLS:
             raise ToolError("VALIDATION_ERROR: shell must be 'bash' or 'powershell'")
@@ -374,7 +395,7 @@ def create_mcp_server() -> MCPServer:
         }
         return json.dumps(payload, sort_keys=True)
 
-    @server.tool(
+    @tool(
         name="call_api",
         description=(
             "Call the entry's stored base URL with the selected secret attached by the hub. "
@@ -396,7 +417,7 @@ def create_mcp_server() -> MCPServer:
         headers: dict[str, str] | None = None,
         body: Annotated[Any, WithJsonSchema(CALL_API_BODY_SCHEMA)] = None,
     ) -> str:
-        hub, _request, raw_token, _host, source_ip = _auth(ctx)
+        hub, _request, raw_token, _host, source_ip = await AGENTS.run(_auth, ctx)
         if field == _INVALID_CALL_API_FIELD:
             raise ToolError("VALIDATION_ERROR: field must be text or null")
         field_value: str | None = field or None
@@ -405,7 +426,7 @@ def create_mcp_server() -> MCPServer:
                 "VALIDATION_ERROR: body must be text, a JSON object or a JSON array"
             )
         try:
-            token = hub.vault.verify_token(raw_token)
+            token = await AGENTS.run(hub.vault.verify_token, raw_token)
             result = await hub.api_call.call_api(
                 entry,
                 field=field_value,
@@ -421,7 +442,7 @@ def create_mcp_server() -> MCPServer:
             raise _hub_error_as_tool_error(exc) from None
         return json.dumps(result, sort_keys=True)
 
-    @server.tool(
+    @tool(
         name="ssh_run",
         description=(
             "Connect to the entry's stored SSH host with the hub-held key and run one "
@@ -436,9 +457,9 @@ def create_mcp_server() -> MCPServer:
         sudo: bool = False,
         timeout_seconds: float | None = None,
     ) -> str:
-        hub, _request, raw_token, _host, source_ip = _auth(ctx)
+        hub, _request, raw_token, _host, source_ip = await AGENTS.run(_auth, ctx)
         try:
-            token = hub.vault.verify_token(raw_token)
+            token = await AGENTS.run(hub.vault.verify_token, raw_token)
             result = await hub.ssh_ops.ssh_run(
                 entry,
                 command,
@@ -453,7 +474,7 @@ def create_mcp_server() -> MCPServer:
 
     # ---- scoped maintenance tools (default-off owner grants) ----
 
-    @server.tool(
+    @tool(
         name="create_entry",
         meta=_contract_meta("create_entry"),
         description=(
@@ -465,7 +486,7 @@ def create_mcp_server() -> MCPServer:
             "Returns the deposit URL, expiry and the field labels expected."
         ),
     )
-    async def create_entry(
+    def create_entry(
         entry_type: str,
         metadata: dict[str, Any],
         ctx: Context[Any, Any],
@@ -508,7 +529,7 @@ def create_mcp_server() -> MCPServer:
         }
         return json.dumps(payload, sort_keys=True)
 
-    @server.tool(
+    @tool(
         name="update_entry_metadata",
         meta=_contract_meta("update_entry_metadata"),
         description=(
@@ -519,7 +540,7 @@ def create_mcp_server() -> MCPServer:
             "state and secrets cannot be changed; owner-only entries are refused."
         ),
     )
-    async def update_entry_metadata(
+    def update_entry_metadata(
         entry: str,
         metadata: dict[str, Any],
         expected_revision: int,
@@ -549,7 +570,7 @@ def create_mcp_server() -> MCPServer:
         }
         return json.dumps(payload, sort_keys=True)
 
-    @server.tool(
+    @tool(
         name="rotate_secret",
         meta=_contract_meta("rotate_secret"),
         description=(
@@ -561,7 +582,7 @@ def create_mcp_server() -> MCPServer:
             "The previous value stays in owner-only version history."
         ),
     )
-    async def rotate_secret(
+    def rotate_secret(
         entry: str,
         field: str,
         expected_revision: int,
@@ -599,7 +620,7 @@ def create_mcp_server() -> MCPServer:
         }
         return json.dumps(payload, sort_keys=True)
 
-    @server.tool(
+    @tool(
         name="request_retirement",
         meta=_contract_meta("request_retirement"),
         description=(
@@ -609,7 +630,7 @@ def create_mcp_server() -> MCPServer:
             "is recorded for the owner. Owner-only entries are refused."
         ),
     )
-    async def request_retirement(
+    def request_retirement(
         entry: str,
         ctx: Context[Any, Any],
         reason: str | None = None,
@@ -638,17 +659,28 @@ def create_mcp_server() -> MCPServer:
     return server
 
 
+# The library reads the instructions from one shared attribute, at a later moment than the
+# token check. A value for each request keeps the owner text away from other callers.
+_INSTRUCTIONS: ContextVar[str] = ContextVar("instructions", default=DEFAULT_SERVER_INSTRUCTIONS)
+
+
+def _give_each_request_its_instructions(server: MCPServer) -> None:
+    lowlevel = server._lowlevel_server
+    shared = type(lowlevel)
+    # A property of a class wins over the attribute of the object.
+    read = property(lambda _: _INSTRUCTIONS.get(), lambda _, value: None)
+    lowlevel.__class__ = type(shared.__name__, (shared,), {"instructions": read})
+
+
 class MCPAuthMiddleware:
     """ASGI wrapper that enforces static bearer auth and refreshes instructions."""
 
     def __init__(
         self,
         app: ASGIApp,
-        server: MCPServer,
         hub_getter: Callable[[], HubState],
     ):
         self._app = app
-        self._server = server
         self._hub_getter = hub_getter
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -657,6 +689,7 @@ class MCPAuthMiddleware:
             return
         headers = Headers(scope=scope)
         hub = self._hub_getter()
+        raw_token = None
         if not insecure_mcp_enabled():
             raw_token = _bearer_token(headers.get("authorization"))
             if raw_token is None:
@@ -665,37 +698,41 @@ class MCPAuthMiddleware:
                     receive,
                     send,
                     "Authentication required: send Authorization: Bearer <token>",
+                    {"WWW-Authenticate": "Bearer"},
                 )
                 return
-            try:
-                hub.vault.verify_token(raw_token)
-            except HubLockedError:
-                pass
-            except TokenError as exc:
-                await self._unauthorized(scope, receive, send, exc.message)
-                return
-            except HubError as exc:
-                await self._unauthorized(scope, receive, send, exc.message)
-                return
         try:
-            instructions = hub.settings.get_server_instructions()
-        except HubLockedError:
-            instructions = DEFAULT_SERVER_INSTRUCTIONS
-        self._server._lowlevel_server.instructions = instructions
+            instructions = await AGENTS.run(
+                self._instructions_for, hub, raw_token, _client_ip(Request(scope))
+            )
+        except HubError as exc:
+            # No WWW-Authenticate here, although RFC 9110 asks for it. With any value of it,
+            # Codex hides the message and tells the user to log in, which is impossible.
+            await self._unauthorized(scope, receive, send, exc.message, {})
+            return
+        _INSTRUCTIONS.set(instructions)
         state = scope.setdefault("state", {})
         state["gph_hub"] = hub
         await self._app(scope, receive, send)
 
+    @staticmethod
+    def _instructions_for(hub: HubState, raw_token: str | None, source_ip: str | None) -> str:
+        """Check the token, if one is needed, and read the owner text for its holder."""
+        with contextlib.suppress(HubLockedError, DatabaseBusyError, VaultDiskError):
+            if raw_token is not None:
+                hub.vault.verify_token(raw_token, source_address=source_ip)
+            return hub.settings.get_server_instructions()
+        # A token that was not checked gets no owner text. Every tool call checks it
+        # again and answers with the clear error.
+        return DEFAULT_SERVER_INSTRUCTIONS
+
     async def _unauthorized(
-        self, scope: Scope, receive: Receive, send: Send, message: str
+        self, scope: Scope, receive: Receive, send: Send, message: str, headers: dict[str, str]
     ) -> None:
         response = JSONResponse(
             status_code=401,
             content={"error": {"code": "TOKEN_INVALID", "message": message}},
-            headers={
-                "WWW-Authenticate": "Bearer",
-                "Cache-Control": "no-store",
-            },
+            headers={"Cache-Control": "no-store", **headers},
         )
         await response(scope, receive, send)
 
@@ -705,6 +742,7 @@ def build_mcp_mount(
 ) -> tuple[ASGIApp, MCPServer, StreamableHTTPSessionManager]:
     """Create the MCP server, its wrapped ASGI app and its session manager."""
     server = create_mcp_server()
+    _give_each_request_its_instructions(server)
     inner = server.streamable_http_app(
         streamable_http_path="/mcp",
         json_response=True,
@@ -713,5 +751,5 @@ def build_mcp_mount(
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     manager = server.session_manager
-    wrapped = MCPAuthMiddleware(cast(ASGIApp, inner), server, hub_getter)
+    wrapped = MCPAuthMiddleware(cast(ASGIApp, inner), hub_getter)
     return wrapped, server, manager

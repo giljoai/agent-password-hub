@@ -1,4 +1,4 @@
-# Single-container packaging for the self-hosted LAN-only GiljoAI Agent Password Hub.
+# Single-container packaging for the self-hosted LAN-only Giljo Agent Password HUB.
 # Runtime image contains the Python venv, app source data (templates/static/migrations),
 # licence, dependency notices, statically-bundled third-party notices and checksums;
 # no build toolchain, database service or external runtime asset is included.
@@ -46,7 +46,7 @@ from importlib.metadata import distributions
 from pathlib import Path
 
 lines = [
-    "GiljoAI Agent Password Hub - dependency notices",
+    "Giljo Agent Password HUB - dependency notices",
     "MIT License applies to the hub itself; see /app/LICENSE.",
     "Statically bundled upstream components (SQLCipher, OpenSSL) are covered",
     "separately in /app/THIRD_PARTY_NOTICES.md. Product names, the Giljo brand",

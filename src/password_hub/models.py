@@ -89,6 +89,8 @@ class AgentToken:
     # Keys are scope names from ``password_hub.grants.SCOPES``; absent means off.
     grants: dict[str, bool] = field(default_factory=dict)
     client_name: str | None = None
+    # Empty means never. Ask ``tokens.token_state`` if the token still works.
+    expires_at: str | None = None
 
     @property
     def entry_scope(self) -> str:

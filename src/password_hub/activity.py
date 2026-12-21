@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from .db import Database, utcnow
+from datetime import timedelta
+
+from .db import Database, now, utcnow
 from .errors import ValidationError
 from .models import ActivityEvent
 
@@ -21,11 +23,17 @@ ACTIONS = {
     "entry_created",
     "entry_updated",
     "entry_retired",
+    "entry_deleted",  # a retired entry was deleted for good
     "version_restored",
     "token_created",
     "token_revoked",
+    "token_end_changed",
+    "token_renamed",
+    "token_entries_changed",
+    "token_expired",  # an ended token was refused
     "import",
     "backup",
+    "automatic_backup",
     "restore",
     "unlock",
     "recovery",
@@ -80,6 +88,15 @@ class ActivityLog:
                 ),
             )
             return int(cur.lastrowid)
+
+    def refused_ended_token_lately(self, token_id: str) -> bool:
+        """True if the last hour has a record. A later one is from before a clock change."""
+        end = now()
+        return self.db.query_one(
+            "SELECT 1 FROM activity WHERE action = 'token_expired' AND token_id = ? "
+            "AND occurred_at > ? AND occurred_at <= ?",
+            (token_id, (end - timedelta(hours=1)).isoformat(), end.isoformat()),
+        ) is not None
 
     def list(self, *, limit: int = 200) -> list[ActivityEvent]:
         rows = self.db.query("SELECT * FROM activity ORDER BY id DESC LIMIT ?", (limit,))
