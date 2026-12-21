@@ -121,7 +121,7 @@ _SECRET_HINTS = re.compile(
     re.IGNORECASE,
 )
 _SECRET_VALUE_HINTS = re.compile(
-    r"(BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|"
+    r"(BEGIN [A-Z ]{0,40}PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|"
     r"sk-[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{10,}\.)"
 )
 _MODES = ("hub", "fetch", "owner_only")

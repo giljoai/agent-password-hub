@@ -629,3 +629,18 @@ def test_website_login_rate_limit_honored(tmp_path: Path) -> None:
         assert "gph_session" not in client.cookies
     finally:
         client.close()
+
+
+def test_secret_check_stays_fast_on_long_repeated_header_text() -> None:
+    import time
+
+    from password_hub.website import _is_secret_looking
+
+    header = "-----" + "BEGIN " + "{}" + "PRIVATE KEY" + "-----"
+    for kind in ("", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED "):
+        assert _is_secret_looking("note", header.format(kind))
+
+    hostile = "BEGIN " * 100_000
+    started = time.perf_counter()
+    assert not _is_secret_looking("note", hostile)
+    assert time.perf_counter() - started < 2.0

@@ -80,7 +80,7 @@ jobs:
           python scripts/rehearsal_smoke.py "$image"
 
       - name: Save candidate downloads
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: giljo-aph-candidate-${{ github.sha }}
           path: |

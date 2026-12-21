@@ -56,7 +56,8 @@ After all checks pass:
    all references or publish from an unreviewed checkout.
 3. Enable a private vulnerability-reporting channel on the destination.
 4. Attach the verified source archive, Docker archive and checksums. Use an
-   explicit prerelease label for `1.0.0rc1` (Git tag `v1.0.0-rc.1`).
+   explicit prerelease label and a Git tag that matches the `pyproject.toml`
+   version, for example `v1.0.0rc2`.
 5. From a signed-out session, verify the actual download links and hashes before
    putting those URLs into installation instructions. Do not advertise a guessed
    repository or a nonexistent release URL.

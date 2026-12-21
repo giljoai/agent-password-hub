@@ -5,7 +5,13 @@ Versions follow the `pyproject.toml` version; the project is a self-hosted,
 single-owner credential service for private LANs and publishes nothing
 automatically.
 
-## 1.0.0rc1 — unreleased community release candidate
+## 1.0.0rc2 — community release candidate, 2026-12-20
+
+- Keep the check for secret-looking text fast on very long input. Before, a long
+  run of repeated words in a plain field could make a save slow.
+- Update the CI step that saves the candidate downloads to a current version.
+
+## 1.0.0rc1 — community release candidate, 2026-12-20
 
 - Rename the product to Giljo Agent Password HUB, short name APH. New setups use
   the MCP server name `giljo_aph`, the token variable `GILJO_APH_TOKEN` and the

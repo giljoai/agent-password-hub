@@ -1,4 +1,4 @@
-# Runtime dependency lock for Giljo Agent Password HUB 1.0.0rc1.
+# Runtime dependency lock for Giljo Agent Password HUB 1.0.0rc2.
 #
 # Exact versions of every runtime package (direct dependencies from
 # pyproject.toml plus their transitive closure) as installed in the
