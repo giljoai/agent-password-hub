@@ -1,23 +1,105 @@
-# Giljo Agent Password HUB
+<p align="center">
+  <img src="docs/assets/gil-key-readme.svg" alt="Giljo Agent Password HUB key" width="300">
+</p>
 
-Giljo Agent Password HUB (APH) is a credential hub for AI agents on your
-private network. It is not a personal password manager: it has no browser
-autofill, phone app or sharing. Agents find entries by name and use permitted
-operations without anyone pasting a password, key or token into chat.
+<h1 align="center">Giljo Agent Password HUB</h1>
 
-APH is self-hosted and has a single owner. One Linux container holds one
-encrypted database, and each agent harness connects through one MCP
-configuration entry. The website is for the owner: sign in, add entries, set
-permissions and copy agent setup instructions.
+<p align="center">
+  <strong>Let your AI agents log in without pasting secrets into chat.</strong><br>
+  A self-hosted credential hub for coding agents on your own computer or private network.
+</p>
 
-Free and open source under the MIT license. Run it on your own computer or
-private LAN, modify it, and contribute improvements.
+<p align="center">
+  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-FFC300?style=flat-square&labelColor=12202E">
+  <img alt="Self-hosted on a private LAN" src="https://img.shields.io/badge/self--hosted-private%20LAN-FFC300?style=flat-square&labelColor=12202E">
+  <img alt="Protocol MCP" src="https://img.shields.io/badge/protocol-MCP-FFC300?style=flat-square&labelColor=12202E">
+  <img alt="Runs in Docker" src="https://img.shields.io/badge/runs%20in-Docker-FFC300?style=flat-square&labelColor=12202E">
+  <img alt="Status 1.0.0 release candidate" src="https://img.shields.io/badge/status-1.0.0%20release%20candidate-FFC300?style=flat-square&labelColor=12202E">
+</p>
 
-**First installation?** Start your usual coding agent in the verified
-download or source folder and paste the prompt below. No Docker setup
-required beforehand. The source includes an [offline visual guide](docs/onboarding.html).
+<p align="center">
+  <a href="#install-in-one-paste">Install</a> ·
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#security-limits-stated-plainly">Security</a> ·
+  <a href="docs/owner-walkthrough.md">Walkthrough</a> ·
+  <a href="SECURITY.md">Report a problem</a>
+</p>
 
-## Paste this into your coding agent
+---
+
+## Why
+
+Agents need passwords, API keys and SSH logins to do real work. Today that
+usually means pasting them into chat, where they end up in transcripts and logs.
+
+The hub keeps them in one encrypted place. Agents find an entry by name and
+ask the hub to use it. You decide, per entry and per tool, what is allowed.
+
+It is not a personal password manager: no browser autofill, phone app or
+sharing. One owner, one Linux container, one encrypted database.
+
+<table>
+  <tr>
+    <th width="50%">Without the hub</th>
+    <th width="50%">With the hub</th>
+  </tr>
+  <tr>
+    <td valign="top">
+
+```
+You:   Deploy to the staging server.
+Agent: I need the SSH password.
+You:   (pastes the password)
+Agent: Thanks. Connecting...
+```
+
+The password now lives in the chat, the transcript and maybe the logs.
+
+</td>
+    <td valign="top">
+
+```
+You:   Deploy to the staging server.
+Agent: Found "staging server" in the hub.
+       Running the deploy through it...
+       Done.
+```
+
+The agent never saw the password. The hub's Activity page shows each use.
+
+</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>Store</h3>
+      One encrypted database. Typed entries, the last 10 versions of each,
+      encrypted backup and restore.
+    </td>
+    <td width="33%" valign="top">
+      <h3>Discover</h3>
+      Agents search by name and see only safe details. No tool returns a
+      secret value.
+    </td>
+    <td width="33%" valign="top">
+      <h3>Use</h3>
+      The hub makes the API call or runs the SSH command itself. Or it hands
+      out a one-time link that expires fast.
+    </td>
+  </tr>
+</table>
+
+## Works with
+
+Claude Code · Codex · Gemini CLI · Cursor · Windsurf · VS Code with Copilot ·
+Cline · Roo Code · OpenCode · Antigravity · Hermes · any MCP client
+
+## Install in one paste
+
+Open your usual coding agent in the verified download or source folder and
+paste this. You don't need Docker set up first.
 
 ```text
 Set up Giljo Agent Password HUB for me. Follow INSTALL_WITH_AI.md.
@@ -34,119 +116,101 @@ Verify curl trust and a native search through my normal harness after restart.
 Don't give me a technical checklist. Finish with a short secret-free install report.
 ```
 
-The hub's own Help page is the canonical prompt source. Every copyable agent
-instruction ships inside the product: open `https://<your-hub>:8443/help` in a
-browser (no sign-in needed) and copy the instruction block you need. The page
-works before first run, while locked, signed out and signed in, and renders
-from a packaged Markdown file with no network access.
+Prefer to do it yourself? Follow the [quickstart](docs/quickstart.md), or open
+the [offline visual guide](docs/onboarding.html).
 
-![The offline Help page listing the per-harness setup and behavior prompt catalog](docs/assets/help-agent-setup-prompts.png)
+<p align="center">
+  <img src="docs/assets/help-agent-setup-prompts.png" alt="The hub's Help page with a setup prompt and a behavior prompt for each tool" width="760">
+</p>
 
-![The owner sign-in page of a locked hub](docs/assets/sign-in.png)
+<details>
+<summary><strong>Setup in brief</strong> (four steps)</summary>
 
-## Copyable agent instructions, one source
-
-The Help page carries three fixed catalogs, all code-owned literal text that
-never contains a token value, entry data or an address derived from the running
-hub:
-
-- **Workflow prompts** — install and first run, CA trust, import, entries and
-  modes, instructions vs grants, SSH and API operations, lock vs sign out, and
-  troubleshooting. Each is a copyable block with owner-approval pauses built in.
-- **Harness setup and behavior pairs** — one setup prompt and one usage-rules
-  prompt per harness (Claude Code, Codex, Antigravity, OpenCode, Hermes, Gemini
-  CLI, Cursor, Windsurf, VS Code/Copilot, Cline, Roo Code and a generic MCP
-  client), each replaceable only with the owner-confirmed hub address.
-- **Maintenance texts** — backup, recovery, restart, upgrade, rollback and
-  migration, also in Settings → Maintenance for signed-in owners.
-
-The catalogs live in `src/password_hub/setup_prompts.py`,
-`src/password_hub/maintenance_prompts.py` and
-`src/password_hub/data/help.md`. Documentation, including this README,
-references them instead of repeating them, so there is exactly one copy of
-each instruction and it cannot drift between the product and the docs.
-
-## Setup in brief
-
-1. **Create a new hub or connect to an existing hub.** For an existing hub,
-   confirm its address and TLS identity, then skip to client setup in step 4.
-   For a new hub, choose this computer only or private LAN. `docker-compose.yml` binds
-   loopback-only by default (`127.0.0.1:8443`). For private LAN access, the
-   owner approves the hub host's private IPv4 address. The agent persists
-   `COMPOSE_PROJECT_NAME`, `GPH_BIND_IP` and `GPH_TLS_HOSTNAME` in `.env`
-   (`GPH_TLS_HOSTNAME=localhost` for a loopback-only install; never a wildcard
-   or public address). Existing LAN installations must persist their approved
-   `GPH_BIND_IP` and existing project name before recreation, otherwise they
-   return to loopback-only or a new project. `GPH_TLS_HOSTNAME` changes do not
-   reissue existing generated certificates.
-2. **Bootstrap privately.** The owner runs the exact bootstrap command for the
-   chosen path in a private unrecorded terminal, using the same project,
-   context and files as the install: password twice, `YES` before anything is
-   written, the recovery key shown once, stored offline, `STORED`. The agent
+1. **Create a new hub or connect to an existing one.** For an existing hub,
+   confirm its address and certificate, then skip to step 4. A new hub listens
+   on this computer only (`127.0.0.1:8443`) unless you approve the host's
+   private IPv4 address for LAN access. The agent keeps `COMPOSE_PROJECT_NAME`,
+   `GPH_BIND_IP` and `GPH_TLS_HOSTNAME` in `.env`, so later updates keep the
+   same project and address.
+2. **Set your owner password privately.** You run one command in your own
+   private terminal: password twice, `YES` before anything is written, then the
+   recovery key, shown once. Store it offline and type `STORED`. The agent
    never runs this step.
-3. **Approve trust if needed.** The agent verifies the certificate and
-   configures trust for the browser, the harness and its command-line tools.
-4. **Connect your usual tool.** Open **Connected tools → Connect a tool**.
-   Choose the tool you're using, click **Copy setup prompt** and paste
-   the prompt into your agent's chat. Leave the panel open. When the agent
-   asks, return to it and click **Create agent token** directly below
-   **Copy setup prompt**. Enter the token privately. The agent verifies a search after a normal
-   restart. You don't need a test entry. Fetch commands rely only on
-   `curl` and the system SSH client. The agent finishes with a secret-free
-   install report covering paths, project, volumes, endpoint, trust scope,
-   client config location, lifecycle and safe uninstall commands, verification
-   and skips. Destructive cleanup is always opt-in with owner approval.
+3. **Approve certificate trust** for your browser, your tool and its
+   command-line helpers, if needed.
+4. **Connect your tool.** Open **Connected tools → Connect a tool**, choose the
+   tool you're using, click **Copy setup prompt** and paste it into your
+   agent's chat. When the agent asks, return to the panel and click
+   **Create agent token**. Enter the token privately. The agent checks a search
+   after a normal restart and ends with a short install report that holds no
+   secrets.
 
-Full walkthrough: [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md) (agent-assisted)
-and [docs/quickstart.md](docs/quickstart.md) (self-serve, including secure
-uninstall, per-OS CA trust and removal commands, and verification of the
-[local candidate archives](docs/quickstart.md#11-licence-notices-and-artifact-checksums)).
+Full details: [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md) (agent-assisted) and
+[docs/quickstart.md](docs/quickstart.md) (by hand, including certificate trust
+and removal per OS, safe uninstall and
+[checksums for the release archives](docs/quickstart.md#11-licence-notices-and-artifact-checksums)).
+</details>
 
-## What the hub does
+<details>
+<summary><strong>Every agent instruction lives in the product</strong></summary>
 
-- **Store** — one SQLCipher encrypted database opened with a random 256-bit
-  key wrapped by the owner password and the recovery key; typed entries with
-  secret and plain fields; last-10 version history; encrypted backup and
-  restore with a staged, rollback-safe swap.
-- **Discover** — metadata-only search and entry detail over MCP. No tool
-  returns a secret value; there is no `get_secret`, export or reveal tool.
-- **Use** — per-entry modes decide what agents may do: `hub` (operations
-  through the hub), `fetch` (one-time, short-lived, address-bound fetch
-  links) or `owner_only` (hidden by default). Settings can allow in-scope
-  agents to discover owner-only metadata and plain values, never secret use or edits.
+The hub's Help page is the one source for every copyable instruction. Open
+`https://<your-hub>:8443/help` in a browser; no sign-in is needed. It works
+before first run, while locked and while signed out, with no network access.
 
-The hub makes zero hub-initiated outbound connections at startup, while idle,
-on edits, on searches and on fetch redemption. Outbound traffic happens only
-on an explicit `call_api`, `ssh_run` or Test-connection action to a stored
-host.
+- **Workflow prompts:** install, certificate trust, import, entries and modes,
+  SSH and API use, lock and sign out, troubleshooting.
+- **A setup prompt and a behavior prompt per tool:** for every tool listed above.
+- **Maintenance texts:** backup, recovery, restart, upgrade, rollback and
+  migration. Also in **Settings → Maintenance**.
+
+None of them ever contains a token, entry data or your hub's address. This
+README repeats only the install prompt above.
+</details>
+
+## What it does
+
+| | |
+|---|---|
+| **One encrypted vault** | SQLCipher database with a random 256-bit key, unlocked by your password or your recovery key |
+| **Per-entry rules** | `hub` (the hub does the work), `fetch` (one-time, short-lived link) or `owner_only` (hidden) |
+| **Per-tool access** | Each connected tool sees only the entries you allow |
+| **Quiet by default** | No outbound traffic unless an agent or you ask for a stored host |
+| **Owner website** | Sign in, add entries, connect tools, see activity, back up and restore |
+
+<p align="center">
+  <img src="docs/assets/sign-in.png" alt="The owner sign-in page of a locked hub" width="420">
+</p>
 
 ## Security limits, stated plainly
 
-The hub prevents **accidental disclosure** of credentials in chats,
-transcripts and logs. It does **not** protect against a malicious agent with
-shell access on a workstation, a compromised endpoint, or someone who obtains
-the vault's password, recovery key or opt-in key file. A one-time fetch link is itself a
-short-lived credential; expiry does not recall a value already fetched. If
-the owner password and the recovery key are both lost, the data cannot be
-recovered. The full model and limits: [SECURITY.md](SECURITY.md).
+The hub stops **accidental disclosure** of credentials in chats, transcripts
+and logs. It does **not** protect against a malicious agent with shell access,
+a compromised computer, or someone who gets your password, recovery key or
+opt-in key file. A one-time fetch link is itself a short-lived credential.
+Lose both the password and the recovery key, and the data is gone.
+Full model: [SECURITY.md](SECURITY.md).
 
-## Documentation
+<details>
+<summary><strong>Documentation</strong></summary>
 
 | Document | Contents |
 |---|---|
-| [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md) | Agent-assisted install and onboarding with owner gates |
-| [docs/quickstart.md](docs/quickstart.md) | Self-serve loopback-default install, private IPv4 opt-in and migration, CA trust/removal per OS, tokens, backup, upgrade, safe uninstall |
-| [docs/architecture.md](docs/architecture.md) | Components, trust boundaries, observed compatibility |
+| [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md) | Agent-assisted install with owner approvals |
+| [docs/quickstart.md](docs/quickstart.md) | Install by hand, private LAN opt-in, certificate trust, tokens, backup, upgrade, uninstall |
 | [docs/owner-walkthrough.md](docs/owner-walkthrough.md) | The owner website, page by page |
-| [docs/mcp.md](docs/mcp.md) | MCP tool schemas, protocol versions, fetch links |
+| [docs/architecture.md](docs/architecture.md) | Components and trust boundaries |
+| [docs/mcp.md](docs/mcp.md) | MCP tools, protocol versions, fetch links |
 | [docs/api-contract.md](docs/api-contract.md) | The owner HTTP API |
 | [docs/operations.md](docs/operations.md) | `call_api` and `ssh_run` limits |
-| [SECURITY.md](SECURITY.md) | Security model, stated limits, private reporting |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, gates, conventions |
+| [SECURITY.md](SECURITY.md) | Security model, limits, private reporting |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup and checks |
 | [CHANGELOG.md](CHANGELOG.md) | Changes per version |
-| [docs/releasing.md](docs/releasing.md) | Building and checking a community release candidate |
+| [docs/releasing.md](docs/releasing.md) | Building and checking a release candidate |
+</details>
 
-## Development
+<details>
+<summary><strong>Development</strong></summary>
 
 ```bash
 python -m venv .venv
@@ -157,17 +221,18 @@ python -m venv .venv
 .venv/bin/pytest --cov=password_hub --cov-fail-under=80
 ```
 
-Tests use synthetic fixtures only, including a canary value checked absent
-from metadata, search, previews, activity, errors and backup files. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for the conventions and verification gates.
+Tests use made-up data only, including a canary value that must never show up
+in search, previews, activity, errors or backups. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+</details>
 
 ## License
 
-MIT for the hub's code: [LICENSE](LICENSE). Bundled assets carry their own
-terms, kept distinct from the code license: fonts under the SIL Open Font
-License (`src/password_hub/static/fonts/font-licenses.txt`), Material Design
-Icons under the Pictogrammers Free License with Apache-2.0
-(`src/password_hub/static/mdi/`), and the Giljo name and logo remain GiljoAI
-trademarks. See [third-party notices](packaging/THIRD_PARTY_NOTICES.md) for
-bundled native components. The image also contains notices from installed
-Python packages at `/app/NOTICES.txt`.
+MIT for the hub's code: [LICENSE](LICENSE). Bundled parts keep their own terms:
+fonts under the SIL Open Font License, Material Design Icons under the
+Pictogrammers Free License with Apache-2.0, and native components listed in the
+[third-party notices](packaging/THIRD_PARTY_NOTICES.md). The image also holds
+notices from installed Python packages at `/app/NOTICES.txt`. The Giljo name
+and logo are GiljoAI trademarks.
+
+<p align="center"><sub>Made by GiljoAI · AI with human direction</sub></p>

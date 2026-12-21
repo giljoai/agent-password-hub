@@ -223,3 +223,15 @@ def test_import_result_lists_only_the_servers_own_skipped_files(tmp_path: Path) 
         )
         assert done.status_code == 200
         assert "forged.env" not in done.text and "Files not read" not in done.text
+
+
+def test_times_carry_utc_for_the_browser_to_show_in_the_owner_zone() -> None:
+    from password_hub.website import _env
+
+    friendly = str(_env.filters["friendly"]("2026-12-21T01:50:00+00:00"))
+    full = str(_env.filters["localtime"]("2026-12-21T01:50:00"))
+    assert 'datetime="2026-12-21T01:50:00+00:00" data-fmt="friendly"' in friendly
+    assert 'datetime="2026-12-21T01:50:00+00:00" data-fmt="full"' in full
+    assert _env.filters["friendly"](None) == "—"
+    script = (Path(__file__).resolve().parents[1] / "src/password_hub/static/app.js").read_text()
+    assert 'querySelectorAll("time[data-fmt]")' in script

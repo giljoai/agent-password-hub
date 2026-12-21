@@ -21,11 +21,33 @@
 {% if csrf_token %}
 {% set status = status_line() %}
 <div class="shell">
-<aside class="sidenav">
-  <a class="brand" href="/" aria-label="{{ product_title }} home">
+<header class="statusline">
+  <div class="status-left">
+  {% if status.backup %}<span class="status-item status-backup"><span class="mdi mdi-backup-restore" aria-hidden="true"></span>Last backup {{ status.backup }}</span>{% endif %}
+  {% if status.retirements %}<a class="status-item status-waits" href="/retirement-requests"><span class="mdi mdi-alert-outline" aria-hidden="true"></span>{{ status.retirements }} retirement {{ 'request waits' if status.retirements == 1 else 'requests wait' }}</a>{% endif %}
+  </div>
+  <a class="brand app-title" href="/" aria-label="{{ product_title }} home">
     <img class="brand-mark" src="/static/brand/gil-key.svg" width="59" height="29" alt="">
     <span class="brand-text">Agent Password Hub</span>
   </a>
+  <div class="status-right">
+  <span class="status-item status-open"><span class="mdi mdi-lock-open-variant-outline" aria-hidden="true"></span>Hub open</span>
+  <div class="session-actions">
+    {% set note = lock_note() %}
+    <form method="post" action="/lock" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-lock btn-sm" title="{{ note or 'Lock' }}">
+        <span class="mdi mdi-lock-outline btn-icon" aria-hidden="true"></span><span>Lock</span>
+      </button>
+    </form>
+    <form method="post" action="/logout" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn-quiet" title="Sign out">Sign out</button>
+    </form>
+  </div>
+  </div>
+</header>
+<aside class="sidenav">
   <nav aria-label="Main navigation" class="nav" id="site-nav">
     {% for section, href, label, icon in [
       ('entries', '/entries', 'Entries', 'key-variant'), ('tokens', '/tokens', 'Connected tools', 'connection'),
@@ -46,24 +68,6 @@
   </nav>
 </aside>
 <div class="shell-main">
-<header class="statusline">
-  {% if status.backup %}<span class="status-item status-backup"><span class="mdi mdi-backup-restore" aria-hidden="true"></span>Last backup {{ status.backup }}</span>{% endif %}
-  {% if status.retirements %}<a class="status-item status-waits" href="/retirement-requests"><span class="mdi mdi-alert-outline" aria-hidden="true"></span>{{ status.retirements }} retirement {{ 'request waits' if status.retirements == 1 else 'requests wait' }}</a>{% endif %}
-  <span class="status-item status-open"><span class="mdi mdi-lock-open-variant-outline" aria-hidden="true"></span>Hub open</span>
-  <div class="session-actions">
-    {% set note = lock_note() %}
-    <form method="post" action="/lock" class="inline-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="btn btn-lock btn-sm" title="{{ note or 'Lock' }}">
-        <span class="mdi mdi-lock-outline btn-icon" aria-hidden="true"></span><span>Lock</span>
-      </button>
-    </form>
-    <form method="post" action="/logout" class="inline-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="btn-quiet" title="Sign out">Sign out</button>
-    </form>
-  </div>
-</header>
 {% else %}
 <header class="topbar">
   <div class="topbar-inner">

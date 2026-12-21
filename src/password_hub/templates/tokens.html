@@ -50,7 +50,7 @@
           <td><a class="tool-link" href="/tokens/{{ t.id }}" aria-label="Open {{ t.name }}">{{ tool_mark(t) }}<strong data-token-name>{{ t.name }}</strong>{% if t.client and t.name != t.client %}<small>{{ t.client }}</small>{% endif %}</a></td>
           <td>{% if t.state != 'active' %}<span class="pill pill-quiet">No access</span>{% elif t.entry_limit is none %}<span class="pill pill-orange">All entries</span> <small class="now-count">{{ t.usable }} {{ 'entry' if t.usable == 1 else 'entries' }} now</small>{% else %}<span class="pill">{{ t.usable }} {{ 'entry' if t.usable == 1 else 'entries' }}</span>{% endif %}</td>
           <td>{% if t.state != 'active' or not t.granted_count %}None{% else %}{{ t.grants|selectattr('granted')|map(attribute='label')|join(', ') }}{% endif %}</td>
-          <td>{% if t.last_used_at %}<time datetime="{{ t.last_used_at }}" title="{{ t.last_used_at|localtime }}">{{ t.last_used_at|friendly }}</time>{% else %}Never{% endif %}</td>
+          <td>{% if t.last_used_at %}{{ t.last_used_at|friendly }}{% else %}Never{% endif %}</td>
           <td><span class="pill {{ 'pill-quiet' if t.state != 'active' else {'red': 'pill-red', 'orange': 'pill-orange', 'green': ''}[t.risk] }}">{% if t.ends_soon and t.state == 'active' %}<span class="mdi mdi-clock-alert-outline" aria-hidden="true"></span>Ends soon · {{ t.ends_text|replace('Ends ', '') }}{% else %}{{ t.ends_text }}{% endif %}</span></td>
         </tr>
       {% endfor %}

@@ -5,18 +5,20 @@
   --orange: #ff8a3d;
   --ok: #6bcf7f;
   --side: 232px;
+  --bar: 52px; /* status line height; the side menu header matches it */
 }
 body { background: var(--page); }
 
 /* ---- shell ------------------------------------------------------------- */
-.shell { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); min-height: 100vh; }
+.shell {
+  display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: auto 1fr; min-height: 100vh;
+}
 .sidenav {
-  position: sticky; top: 0; align-self: start; height: 100vh;
+  position: sticky; top: calc(var(--bar) + 1px); align-self: start; height: calc(100vh - var(--bar) - 1px);
   display: flex; flex-direction: column;
   /* The bottom padding puts the line above Settings level with the footer line. */
-  padding: 20px 12px 10px; border-right: 1px solid var(--border-smooth);
+  padding: 16px 12px 10px; border-right: 1px solid var(--border-smooth);
 }
-.sidenav .brand { flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; padding: 4px 10px 22px; }
 .brand-mark { width: auto; height: 26px; border-radius: 0; }
 .brand-text { font-size: 14px; white-space: nowrap; }
 .sidenav .nav { flex: 1; flex-direction: column; flex-wrap: nowrap; gap: 2px; display: flex; }
@@ -27,19 +29,29 @@ body { background: var(--page); }
 .sidenav .nav-link[aria-current="page"] { background: #182a3d; color: var(--headline); box-shadow: none; }
 .sidenav .nav-link[aria-current="page"] .nav-icon { color: var(--headline); }
 .nav-gap { flex: 1; min-height: 24px; border-bottom: 1px solid var(--border-smooth); margin-bottom: 8px; }
-.shell-main { min-width: 0; display: flex; flex-direction: column; min-height: 100vh; }
+.shell-main { min-width: 0; display: flex; flex-direction: column; min-height: calc(100vh - var(--bar) - 1px); }
 .shell-main > .container { width: 100%; max-width: 1144px; margin: 0; padding: 28px 32px 48px; flex: 1; }
 
 /* ---- status line --------------------------------------------------------- */
+/* Three parts: status on the left, the product name in the middle, Lock on the right. */
 .statusline {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px;
-  min-height: 52px; padding: 4px 32px; border-bottom: 1px solid var(--border-smooth);
+  grid-column: 1 / -1; position: sticky; top: 0; z-index: 5; background: var(--page);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-areas: "left title right"; align-items: center; gap: 4px 18px;
+  box-sizing: border-box; height: calc(var(--bar) + 1px); padding: 0 24px; border-bottom: 1px solid var(--border-smooth);
   font-size: 13px; color: var(--secondary);
+}
+.status-left { grid-area: left; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; min-width: 0; }
+.status-right { grid-area: right; display: flex; justify-content: flex-end; align-items: center; gap: 4px 18px; }
+.app-title { grid-area: title; gap: 12px; margin: 0; }
+.app-title .brand-mark { height: 30px; }
+.app-title .brand-text {
+  white-space: nowrap; font: 600 22px/1.2 var(--font-heading); letter-spacing: -0.02em; color: var(--headline);
 }
 .status-item { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 .status-item .mdi { font-size: 15px; }
 .status-waits, .status-waits:hover { color: var(--accent); }
-.status-open { color: var(--ok); font-weight: 500; margin-left: auto; }
+.status-open { color: var(--ok); font-weight: 500; }
 .statusline .session-actions { margin-left: 0; align-items: center; gap: 4px; }
 .btn-lock, .btn-lock:hover, .btn-lock:focus-visible { background: var(--risk); border-color: var(--risk); color: var(--navy); }
 .btn-quiet {
@@ -73,11 +85,15 @@ body { background: var(--page); }
     position: fixed; inset: auto 0 0 0; height: auto; z-index: 6; padding: 0;
     background: var(--surface); border-right: 0; border-top: 1px solid var(--border-smooth);
   }
-  .sidenav .brand, .nav-gap { display: none; }
+  .nav-gap { display: none; }
   .sidenav .nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; }
   .sidenav .nav-link { flex-direction: column; justify-content: center; gap: 2px; min-height: 56px; padding: 0; font-size: 11px; border-radius: 0; text-align: center; }
   .sidenav .nav-link[aria-current="page"] { background: none; }
-  .statusline { padding: 4px 16px; gap: 4px 10px; }
+  .statusline { height: auto; min-height: calc(var(--bar) + 1px); padding: 4px 16px; gap: 0 10px; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title right" "left left"; }
+  .app-title .brand-mark { height: 24px; }
+  .app-title { min-width: 0; justify-self: start; }
+  .app-title .brand-text { font-size: 17px; overflow: hidden; text-overflow: ellipsis; }
+  .status-open { display: none; }
   .status-backup { display: none; }
   .shell-main > .container { padding: 20px 16px 32px; }
   .footer { padding: 16px 16px 84px; }

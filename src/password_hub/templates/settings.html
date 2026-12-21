@@ -10,7 +10,7 @@
   {% macro topic(id, title, line, href=none) %}
   <a class="topic" href="{{ href or '#' ~ id }}" data-topic-link="{{ '' if href else id }}"><span class="topic-text"><strong>{{ title }}</strong><small>{{ line }}</small></span><span class="mdi mdi-chevron-right" aria-hidden="true"></span></a>
   {% endmacro %}
-  {% if auto.enabled %}{% set backup_line = ('Last good <span class="pill">' ~ (auto.last_good_at|friendly) ~ '</span>')|safe if auto.last_good_at and not auto.last_error else ('<span class="pill pill-red">Needs you</span>' if auto.last_error else 'No backup yet')|safe %}{% else %}{% set backup_line = ('<span class="pill pill-orange">Automatic backup off</span>')|safe %}{% endif %}
+  {% if auto.enabled and auto.last_good_at and not auto.last_error %}{% set backup_line %}Last good <span class="pill">{{ auto.last_good_at|friendly }}</span>{% endset %}{% elif auto.enabled and auto.last_error %}{% set backup_line %}<span class="pill pill-red">Needs you</span>{% endset %}{% elif auto.enabled %}{% set backup_line %}No backup yet{% endset %}{% else %}{% set backup_line %}<span class="pill pill-orange">Automatic backup off</span>{% endset %}{% endif %}
   {{ topic('backup', 'Backup', backup_line) }}
   {{ topic('startup', 'Start of the hub', ('<span class="pill pill-orange">Opens by itself</span>' if key_file.enabled else '<span class="pill">Stays locked</span>')|safe) }}
   {{ topic('password', 'Password', 'Change the owner password') }}

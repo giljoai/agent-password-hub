@@ -16,6 +16,7 @@ compose.test.yml
 docker-compose.yml
 docs/api-contract.md
 docs/architecture.md
+docs/assets/gil-key-readme.svg
 docs/assets/help-agent-setup-prompts.png
 docs/assets/sign-in.png
 docs/mcp.md

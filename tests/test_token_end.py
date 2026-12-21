@@ -783,7 +783,8 @@ def test_pages(hub: Hub, clock: Clock) -> None:
         data = {"name": f"made {choice}", "entry_scope": "all_active"}
         made = send("/tokens", **data, **({"expires_in_days": choice} if choice else {}))
         assert made.status_code == 201
-        assert ("Never ends" in made.text) and (("· Ends 2" in made.text) is (days is not None))
+        assert ("Never ends" in made.text) and (
+            bool(re.search(r"· Ends (<time[^>]*>)?2", made.text)) is (days is not None))
         token = vault.list_tokens()[-1]
         assert token.expires_at == (
             None if days is None else (clock.time + days * DAY).isoformat()

@@ -33,6 +33,7 @@ from fastapi.responses import (
 )
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from jinja2.runtime import Macro
+from markupsafe import Markup
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from .api_deps import (
@@ -140,7 +141,7 @@ def _local_time(value: str | None) -> str:
 
 
 def _friendly_time(value: str | None) -> str:
-    """Today 09:14, yesterday 09:14, 12 Dec or 12 Dec 2025: the owner's own clock."""
+    """Today 09:14, yesterday 09:14, 12 Dec or 12 Dec 2025, on the server clock."""
     if not value:
         return "—"
     try:
@@ -160,8 +161,28 @@ def _friendly_time(value: str | None) -> str:
     return f"{local.day} {local:%b %Y}"
 
 
-_env.filters["localtime"] = _local_time
-_env.filters["friendly"] = _friendly_time
+def _time_tag(value: str | None, fmt: str) -> Markup | str:
+    """A <time> tag that app.js rewrites in the browser's own time zone.
+
+    The container usually runs on UTC, so the server text is only the
+    fallback for a browser without scripts; it names its zone when it can.
+    """
+    text = _local_time(value) if fmt == "full" else _friendly_time(value)
+    if not value:
+        return text
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return Markup('<time datetime="{}" data-fmt="{}">{}</time>').format(
+        parsed.astimezone(UTC).isoformat(), fmt, text)
+
+
+_env.filters["localtime"] = lambda value: _time_tag(value, "full")
+_env.filters["friendly"] = lambda value: _time_tag(value, "friendly")
+_env.filters["localtime_text"] = _local_time
 _env.tests["bytes"] = lambda value: isinstance(value, bytes)
 
 

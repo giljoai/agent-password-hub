@@ -17,6 +17,41 @@
     return (text || "").toLowerCase().replace(/[\s_\-./]+/g, " ").trim();
   }
 
+  // ---- times in the owner's own time zone -----------------------------
+  // The server often runs on UTC. It sends each time as <time datetime=...>
+  // and the browser shows it in the zone of the computer the owner sits at.
+  function localTimes(root) {
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    function pad(n) { return (n < 10 ? "0" : "") + n; }
+    function zoneName(d) {
+      try {
+        var part = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+          .formatToParts(d).filter(function (p) { return p.type === "timeZoneName"; })[0];
+        return part ? " " + part.value : "";
+      } catch (e) { return ""; }
+    }
+    var now = new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    root.querySelectorAll("time[data-fmt]").forEach(function (el) {
+      var d = new Date(el.getAttribute("datetime"));
+      if (isNaN(d.getTime())) return;
+      var hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+      var full = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm + zoneName(d);
+      var text = full;
+      if (el.getAttribute("data-fmt") === "friendly") {
+        var day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+        var days = Math.round((today - day) / 86400000);
+        if (days === 0) text = "today " + hm;
+        else if (days === 1) text = "yesterday " + hm;
+        else if (d.getFullYear() === now.getFullYear()) text = d.getDate() + " " + months[d.getMonth()];
+        else text = d.getDate() + " " + months[d.getMonth()] + " " + d.getFullYear();
+        el.title = full;
+      }
+      el.textContent = text;
+    });
+  }
+  localTimes(document);
+
   // ---- fresh-authentication dialog --------------------------------------
   var reauthResolve = null;
   var reauthReject = null;

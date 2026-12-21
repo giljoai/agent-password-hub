@@ -23,7 +23,7 @@
   <tbody>
   {% for r in rows %}
     <tr class="tone-{{ r.tone }}">
-      <td class="when" title="{{ r.when|localtime }}">{{ r.when|friendly }}</td>
+      <td class="when">{{ r.when|friendly }}</td>
       <td class="who">{{ r.who }}</td>
       <td class="entry{% if not r.entry %} no-entry{% endif %}">{{ r.entry or '—' }}</td>
       <td class="what">{{ r.what }}{% if r.field %} <span class="muted">· {{ r.field|replace('_', ' ') }}</span>{% endif %}<small class="activity-code">{{ r.code }}</small></td>
