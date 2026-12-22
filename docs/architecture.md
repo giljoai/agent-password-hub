@@ -195,9 +195,9 @@ the endpoint contract.
 ### MCP server (`mcp_server.py`)
 
 Streamable HTTP at `/mcp` only (no stdio, no legacy SSE transport), built on
-the official MCP Python SDK (pinned `mcp==2.3.0`). Nine tools in two groups:
-five discovery-and-use tools — `search`, `get_entry`, `use_secret`,
-`call_api`, `ssh_run` — available to any token with access to an entry, and
+the official MCP Python SDK (pinned `mcp==2.3.0`). Ten tools in two groups:
+six discovery-and-use tools — `search`, `get_entry`, `use_secret`,
+`run_with_secret`, `call_api`, `ssh_run` — available to any token with access to an entry, and
 four separately granted maintenance tools — `create_entry`,
 `update_entry_metadata`, `rotate_secret`, `request_retirement` — which are
 off by default and require their own per-token owner grant. Every request and
@@ -209,7 +209,8 @@ supported protocol versions.
 
 ### One-time fetch links (`fetch_links.py`, `fetch_routes.py`)
 
-`use_secret` issues a link bound to one field, the requesting token and the
+`use_secret` issues a link bound to one field (`run_with_secret` issues one such
+link for each variable), the requesting token and the
 MCP request source address. Redemption at `GET /t/{token}` returns the bare
 value once as `text/plain` with `Cache-Control: no-store`; reuse, expiry,
 wrong source address or a revoked or ended token returns HTTP 410 with no detail and a
@@ -238,8 +239,8 @@ mode (bearer, basic, header or query), refuses writes unless the entry allows
 them, and redacts every entry secret from the response before returning it.
 `ssh_run` connects with key-only AsyncSSH auth against a pinned host key,
 refuses a changed host key until the owner accepts the new one, gates `sudo`
-per entry, sends a stored sudo password on channel stdin (never the command
-line) and drops leftover stdin before the command starts, and redacts secrets from output. Both cap output size and duration and
+per entry, runs `sudo -n COMMAND` with no stdin (the hub stores no sudo password,
+so sudo needs a passwordless sudo rule on the server), and redacts secrets from output. Both cap output size and duration and
 record metadata-only activity rows. See [docs/operations.md](operations.md).
 
 ### Owner website (`website.py`, `templates/`, `static/`)

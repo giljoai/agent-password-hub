@@ -43,7 +43,7 @@ AUTH_IP = "10.0.0.5"
 CSRF = "X-CSRF-Token"
 CANARY = "SYNTH_PREVIEW_CANARY_VALUE_7c6b5a4d"
 USAGE_NOTE = "SYNTH_PREVIEW_USAGE_NOTE_NEVER_IN_FRAGMENT_4d3c2b"
-OWNER_ONLY_TYPES = {"website_login", "recovery_codes", "secure_note"}
+OWNER_ONLY_TYPES = {"website_login", "sudo_linux_admin", "recovery_codes", "secure_note"}
 ALL_GRANTS = ["create_entry", "update_entry_metadata", "rotate_secret", "request_retirement"]
 
 

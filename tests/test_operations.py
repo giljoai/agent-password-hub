@@ -294,12 +294,13 @@ async def _start_ssh(
     calls: list[tuple[str, bytes]],
     respond: Callable[[str], bytes] | None = None,
     sleep: float = 0.0,
+    sudo_refusal: str = "",
 ) -> asyncssh.SSHAcceptor:
     async def handle(process: Any) -> None:
         cmd_raw = process.command
         cmd = cmd_raw.decode() if isinstance(cmd_raw, bytes) else str(cmd_raw)
         data = b""
-        if process.stdin is not None and "sudo -S" in cmd:
+        if process.stdin is not None and cmd.startswith("sudo"):
             try:
                 raw = await process.stdin.read()
                 data = raw.encode() if isinstance(raw, str) else bytes(raw)
@@ -310,6 +311,10 @@ async def _start_ssh(
             await asyncio.sleep(sleep)
         out = respond(cmd) if respond is not None else f"ok:{cmd}".encode()
         try:
+            if sudo_refusal and cmd.startswith("sudo"):
+                process.stderr.write(sudo_refusal)
+                process.exit(1)
+                return
             process.stdout.write(out.decode("utf-8", errors="replace"))
             process.stderr.write("")
             process.exit(0)
@@ -445,6 +450,42 @@ def test_ssh_test_connection_host_key_change_and_accept(vault: Vault) -> None:
     assert CANARY not in str([e.__dict__ for e in events])
 
 
+def test_ssh_run_sudo_without_a_passwordless_rule_says_why(vault: Vault) -> None:
+    """sudo -n fails when the server wants a password. The caller sees sudo's own words."""
+    entry = _ssh_entry(vault)
+    engine = SshEngine(vault)
+    generated = _run(engine.generate_key(entry.id))
+    authorized = asyncssh.import_public_key(generated["public_key"])
+    calls: list[tuple[str, bytes]] = []
+
+    async def scenario() -> dict[str, Any]:
+        server = await _start_ssh(
+            authorized=authorized,
+            host_key=asyncssh.generate_private_key("ssh-ed25519"),
+            calls=calls,
+            sudo_refusal="sudo: a password is required\n",
+        )
+        try:
+            _set_port(vault, entry.id, server.sockets[0].getsockname()[1])
+            _update_plain(vault, entry.id, "allow_sudo", "true")
+            await engine.test_connection(entry.id)
+            found: dict[str, Any] = await engine.ssh_run(entry.id, "id", sudo=True)
+            return found
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    result = _run(scenario())
+    assert calls[-1] == ("sudo -n id", b"")
+    assert result["exit_code"] == 1
+    assert result["stdout"] == ""
+    assert result["stderr"] == "sudo: a password is required\n"
+    assert CANARY not in str(result)
+    runs = [e for e in vault.list_activity() if e.action == "ssh_run"]
+    assert [e.outcome for e in runs] == ["ok"]
+    assert CANARY not in str([e.__dict__ for e in vault.list_activity()])
+
+
 def test_ssh_run_sudo_limits_timeout_and_redaction(vault: Vault) -> None:
     entry = _ssh_entry(vault)
     engine = SshEngine(vault)
@@ -483,10 +524,10 @@ def test_ssh_run_sudo_limits_timeout_and_redaction(vault: Vault) -> None:
             _update_plain(vault, entry.id, "allow_sudo", "true")
             sudo_result = await engine.ssh_run(entry.id, "id", sudo=True)
             assert CANARY not in sudo_result["stdout"]
-            sudo_cmd, sudo_stdin = calls[-1]
-            assert sudo_cmd.startswith("sudo -S -p '' ")
-            assert CANARY not in sudo_cmd
-            assert sudo_stdin == (CANARY + "\n").encode()
+            # An old vault can still hold a sudo_password field. It is never sent.
+            assert calls[-1] == ("sudo -n id", b"")
+
+            assert CANARY not in str(sudo_result)
 
             with pytest.raises(ValidationError):
                 await engine.ssh_run(entry.id, "id", timeout_seconds=9999)

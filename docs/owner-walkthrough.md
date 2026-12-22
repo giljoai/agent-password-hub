@@ -95,8 +95,8 @@ Choose **Add entry** (`/entries/new`).
    - **Chosen tools** — tick each tool. A tool with a fixed entry list gets this
      entry added to its list.
 4. **How they use it:** **Through the hub** (the hub uses the secret for the
-   tool) and/or **With a one-time link**. Website logins, recovery codes and
-   secure notes are for you only and offer neither.
+   tool) and/or **With a one-time link**. Website logins, sudo / Linux admin
+   passwords, recovery codes and secure notes are for you only and offer neither.
 5. The secret, then **More fields (optional)**: other names, notes for agents,
    where it is used, and your own extra fields (**Add one more field**).
 6. **Check the real access** shows which tools will really reach the entry,
@@ -115,8 +115,8 @@ The nine types, with made-up values:
 
 1. **SSH access** — host `host.example.test`, port `22`, user `deploy`. SSH
    passwords are not supported; use a key. Default: through the hub.
-2. **Sudo / Linux admin** — machine, account and sudo password. Link it to an SSH
-   entry on its entry page. Default: through the hub.
+2. **Sudo / Linux admin** — machine, account and password. For you only; no
+   agent can use it. Agents use sudo through an SSH entry with **Allow sudo**.
 3. **API key or token** — address of the service `https://api.example.test`,
    token, and how the key is sent (`bearer`, `basic`, `header` or `query`).
    Default: through the hub and with a one-time link.
@@ -170,13 +170,11 @@ hub refuses the save (HTTP 409) and changes nothing. Open it again and check.
 - If the server's key changes later, the hub refuses with `HOST_KEY_CHANGED`
   and shows the new fingerprint with **Accept new host key**. Check that
   fingerprint another way before you accept it.
-- **Allow sudo**, with an optional sudo password (sent on stdin, never on the
-  command line), saved with **Save SSH settings**.
+- **Allow sudo**, saved with **Save SSH settings**. It works only with a
+  passwordless sudo rule on the server. The hub stores no sudo password.
 - **Run command**, with an optional **Run with sudo**, runs one command and
   shows the exit code and output. It needs a remembered server key, so test
   the connection first.
-- A **Sudo / Linux admin** entry has **Linked SSH access entry**: choose an SSH
-  entry and **Save link**.
 
 ### 5b. API entry
 

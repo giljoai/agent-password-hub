@@ -1,7 +1,7 @@
 services:
   hub:
     build: .
-    image: ${GPH_IMAGE:-giljo-agent-password-hub:1.0.0rc2}
+    image: ${GPH_IMAGE:-giljo-agent-password-hub:1.0.0rc3}
     container_name: giljo-agent-password-hub
     restart: unless-stopped
     read_only: true

@@ -91,6 +91,7 @@ PROTECTED_PLAIN_FIELDS = frozenset(
         "custom_header_name",
         "allow_writes",
         "allow_sudo",
+        "ask_first",
         "host",
         "port",
         "username",

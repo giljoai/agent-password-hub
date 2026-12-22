@@ -1112,6 +1112,7 @@ def test_restore_prior_backup_without_invalidations_table_never_revives_tickets(
     # ledger, with the pending ticket left unconsumed as an old build would.
     dump = vault._require_unlocked().dump_tables()
     dump.pop("deposit_invalidations", None)
+    dump.pop("approval_requests", None)
     for row in dump["agent_tokens"]:
         row.pop("client_name")
         row.pop("expires_at")
@@ -2164,7 +2165,7 @@ def test_schema_3_database_migrates_to_4(tmp_path: Path) -> None:
     reopened = Vault(db_path)
     reopened.unlock(PASSWORD)
     db = reopened._require_unlocked()
-    assert db.schema_version == 8
+    assert db.schema_version == 9
     tables = {
         r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type='table'")
     }
@@ -2193,12 +2194,12 @@ def test_schema_3_database_migrates_to_4(tmp_path: Path) -> None:
             source_ip=AUTH_IP,
         )
     # Re-running migrations is idempotent.
-    assert run_migrations(db.conn) == 8
+    assert run_migrations(db.conn) == 9
     reopened.lock()
 
     # Direct Database open also runs the migration.
     directly = Database(db_path, db_key)
-    assert directly.schema_version == 8
+    assert directly.schema_version == 9
     directly.close()
 
 
@@ -2347,7 +2348,7 @@ def test_backup_restore_still_works_with_tickets_for_unknown_prefixes(tmp_path: 
     Vault.restore_backup(data, target, password=PASSWORD)
     restored = Vault(target)
     restored.unlock(PASSWORD)
-    assert restored._require_unlocked().schema_version == 8
+    assert restored._require_unlocked().schema_version == 9
     assert [e.name for e in restored.list_entries()] == ["EXAMPLE_API"]
     assert restored.list_tokens()[0].grants == {scope: False for scope in SCOPES}
     restored.lock()

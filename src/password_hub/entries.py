@@ -16,7 +16,9 @@ MAX_VERSIONS = 10
 VALID_MODES = {"hub", "fetch", "owner_only"}
 VALID_ENVIRONMENTS = {"production", "sandbox", "test", "lab"}
 VALID_FIELD_KINDS = {"secret", "plain"}
-OWNER_ONLY_TYPES = frozenset({"website_login", "recovery_codes", "secure_note"})
+OWNER_ONLY_TYPES = frozenset(
+    {"website_login", "sudo_linux_admin", "recovery_codes", "secure_note"}
+)
 
 
 def is_owner_only_entry(entry_type: str, allowed_modes: Any) -> bool:

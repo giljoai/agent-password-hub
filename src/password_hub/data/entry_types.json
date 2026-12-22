@@ -1,5 +1,5 @@
 {
-  "version": "0.2",
+  "version": "0.3",
   "types": [
     {
       "name": "ssh_access",
@@ -32,12 +32,6 @@
           "generate": false
         },
         {
-          "label": "sudo_password",
-          "kind": "secret",
-          "required": false,
-          "description": "Optional sudo password"
-        },
-        {
           "label": "ip_address",
           "kind": "plain",
           "required": false,
@@ -68,7 +62,7 @@
           "label": "machine",
           "kind": "plain",
           "required": true,
-          "description": "Hostname of the linked SSH access entry"
+          "description": "Hostname of the server"
         },
         {
           "label": "account",
@@ -90,15 +84,12 @@
         }
       ],
       "default_modes": {
-        "hub": true,
+        "hub": false,
         "fetch": false
       },
-      "guidance": "A narrow passwordless sudo rule is safer. Example: username ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart myservice",
+      "guidance": "This entry is for you only. No agent can use it. Agents use sudo through an SSH entry with Allow sudo and a passwordless sudo rule on the server. Example rule: username ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart myservice",
       "actions": [],
-      "command_templates": {
-        "bash": "curl -fsS LINK | sudo -S -p '' COMMAND",
-        "powershell": "curl.exe -fsS LINK | sudo -S -p '' COMMAND"
-      }
+      "command_templates": {}
     },
     {
       "name": "api_key_or_token",

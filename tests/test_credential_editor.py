@@ -1228,7 +1228,6 @@ def test_browser_friendly_badges_guidance_and_owner_only_edit_limits(
                 {"label": "ip_address", "kind": "plain", "value": "192.0.2.10"},
             ],
             usage_notes="advisory note only",
-            allowed_modes={"hub"},
         )
         page.goto(base + "/entries/new")
         page.select_option("#entry_type", "sudo_linux_admin")

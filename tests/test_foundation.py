@@ -62,7 +62,7 @@ class MutableClock:
 
 def test_migration_adds_foundation_tables(vault: Vault) -> None:
     db = vault._require_unlocked()
-    assert db.schema_version == 8
+    assert db.schema_version == 9
     tables = {
         r["name"]
         for r in db.query("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -418,7 +418,10 @@ def test_command_templates_match_spec() -> None:
     assert ssh.command_templates["bash"] == "curl -fsS LINK | ssh-add -t 300 -"
     assert ssh.command_templates["powershell"] == "curl.exe -fsS LINK | ssh-add -t 300 -"
     sudo = get_type("sudo_linux_admin")
-    assert sudo.command_templates["bash"] == "curl -fsS LINK | sudo -S -p '' COMMAND"
+    # No shipped template feeds a stored password to sudo.
+    assert sudo.command_templates == {}
+    for shipped in all_types():
+        assert "sudo" not in " ".join(shipped.command_templates.values())
     api = get_type("api_key_or_token")
     assert "Authorization: Bearer $(curl -fsS LINK)" in api.command_templates["bash"]
     assert "curl.exe" in api.command_templates["powershell"]

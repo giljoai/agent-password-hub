@@ -1,8 +1,8 @@
 """AsyncSSH operations engine: hub-held Ed25519 keys, host-key pinning, ssh_run.
 
 Public methods are safe to wire from owner endpoints and MCP tools. Private key
-material and sudo passwords are never returned, logged or placed in an error
-message; command output is capped and redacted before it is returned.
+material is never returned, logged or placed in an error message; command output
+is capped and redacted before it is returned. The hub sends no sudo password.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import asyncssh
 
+from .approvals import require_approval
 from .errors import (
     ActionNotRecordedError,
     BadKeyFormatError,
@@ -91,19 +92,6 @@ def _looks_passphrase_protected(text: str, exc: Exception) -> bool:
         return True
     upper = text.upper()
     return "ENCRYPTED" in upper or "PROC-TYPE:" in upper
-
-
-# Root's shell first throws away whatever is left on stdin. sudo does not read the
-# password when it does not need one, and the agent's command must never find it there.
-_SUDO_SCRIPT = 'cat >/dev/null && exec </dev/null && exec sh -c "$1"'
-# Backslashes sit in double quotes because fish also escapes inside single quotes.
-_SHELL_QUOTES = str.maketrans({"'": "'\"'\"'", "\\": "'\"\\\\\"'"})
-
-
-def sudo_with_password(command: str) -> str:
-    """Run the whole command under sudo, with no part of it outside or before sudo."""
-    quoted = "'" + command.translate(_SHELL_QUOTES) + "'"
-    return f"sudo -S -p '' -- sh -c '{_SUDO_SCRIPT}' sh {quoted}"
 
 
 class SshEngine:
@@ -437,7 +425,6 @@ class SshEngine:
     ) -> dict[str, Any]:
         """Run one command on the entry's stored host and return redacted output."""
         entry: Entry | None = None
-        field = None
         action = RemoteAction()
         workers = AGENTS if token is not None else OWNER
 
@@ -450,7 +437,7 @@ class SshEngine:
         def save(found: Entry, key: str | None, had_pin: bool) -> None:
             if key is not None and had_pin:
                 self.host_keys.touch_verified(found.id, expected_host_key=key)
-            self._record_run("ok", found, token, source_address, field)
+            self._record_run("ok", found, token, source_address)
 
         try:
             found, output_limit, max_timeout = await workers.finish(prepare)
@@ -471,35 +458,36 @@ class SshEngine:
                     raise ValidationError("Timeout exceeds the hub maximum")
                 timeout = float(timeout_seconds)
 
-            sudo_password: str | None = None
-            allow_sudo = bool_value(found, "allow_sudo", default=False)
-            if sudo:
-                if not allow_sudo:
-                    raise SudoNotAllowedError("Sudo is not allowed for this entry")
-                field = "sudo_password"
-                sudo_password = secret_text(found, "sudo_password")
-                if sudo_password is not None and sudo_password == "":
-                    sudo_password = None
+            if sudo and not bool_value(found, "allow_sudo", default=False):
+                raise SudoNotAllowedError("Sudo is not allowed for this entry")
 
             host, port, username = self._connection_params(found)
+            # "Ask me first": after every check of the call, before the hub connects.
+            await workers.finish(
+                require_approval,
+                self._vault,
+                token=token,
+                entry=found,
+                tool="ssh_run",
+                params={"command": command, "sudo": bool(sudo)},
+                summary=f"With sudo: {command}" if sudo else command,
+                source_address=source_address,
+            )
             conn, presented_key, presented_fp, had_pin = await self._connect(
                 found, timeout=min(timeout, 30.0), require_pinned=True, workers=workers
             )
             try:
                 await workers.finish(check_still_allowed, self._vault, token)
-                remote_command = command
-                input_bytes: bytes | None = None
-                if sudo:
-                    if sudo_password is not None:
-                        remote_command = sudo_with_password(command)
-                        input_bytes = (sudo_password + "\n").encode("utf-8")
-                    else:
-                        remote_command = f"sudo -n {command}"
+                # The hub sends no sudo password. -n makes sudo fail, not ask, when the
+                # server has no passwordless rule. The command stays unwrapped so a
+                # sudoers rule for one exact command still matches.
+                remote_command = f"sudo -n {command}" if sudo else command
                 try:
                     action.sent = True
+                    # No stdin: the command reads end of input at once.
                     result = await conn.run(
                         remote_command,
-                        input=input_bytes,
+                        stdin=asyncssh.DEVNULL,
                         encoding=None,
                         check=False,
                         timeout=timeout,
@@ -514,8 +502,6 @@ class SshEngine:
                 await conn.wait_closed()
 
             secrets = all_secret_strings(found)
-            if sudo_password:
-                secrets.append(sudo_password)
             stdout_raw = cast(bytes, result.stdout) or b""
             stderr_raw = cast(bytes, result.stderr) or b""
             stdout, stdout_truncated = redacted_output(stdout_raw, secrets, output_limit)
@@ -537,7 +523,7 @@ class SshEngine:
         except asyncio.CancelledError:
             with action.recording_cancelled():
                 await workers.finish(
-                    self._record_run, "error", entry, token, source_address, field
+                    self._record_run, "error", entry, token, source_address
                 )
             raise
         except ActionNotRecordedError:
@@ -548,19 +534,25 @@ class SshEngine:
                     self._activity,
                     "ssh_run",
                     "denied"
-                    if exc.code in {"SUDO_NOT_ALLOWED", "HUB_MODE_NOT_ALLOWED"}
+                    if exc.code
+                    in {
+                        "SUDO_NOT_ALLOWED",
+                        "HUB_MODE_NOT_ALLOWED",
+                        "APPROVAL_REQUIRED",
+                        "APPROVAL_REFUSED",
+                        "APPROVAL_LIMIT",
+                    }
                     else "error",
                     entry,
                     token=token,
                     source_address=source_address,
-                    field=field,
                 )
             raise
         except Exception as exc:
             logger.error("Unexpected error in ssh_run: %s", type_and_place(exc))
             with action.recording():
                 await workers.finish(
-                    self._record_run, "error", entry, token, source_address, field
+                    self._record_run, "error", entry, token, source_address
                 )
             raise OperationFailedError("SSH command failed") from exc
 
@@ -570,7 +562,6 @@ class SshEngine:
         entry: Entry | None,
         token: AgentToken | None,
         source_address: str | None,
-        field: str | None,
     ) -> None:
         with self._vault.change():
             self._activity(
@@ -579,7 +570,6 @@ class SshEngine:
                 entry,
                 token=token,
                 source_address=source_address,
-                field=field,
             )
             if entry is None:
                 return

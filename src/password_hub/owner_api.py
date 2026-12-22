@@ -56,6 +56,7 @@ from .api_schemas import (
     TokenRenameRequest,
     UnlockRequest,
 )
+from .approvals import ASK_FIRST_FIELD, ApprovalRequest, needs_approval
 from .backup import commit_restore, discard_restore, prepare_restore
 from .backup_job import overlaps
 from .errors import (
@@ -69,7 +70,7 @@ from .errors import (
 from .grants import SCOPES
 from .hub_state import STARTUP_MESSAGES, HubState
 from .models import ActivityEvent, AgentToken, Entry, Field, ImportProposal, RetirementRequest
-from .operations import bool_value, plain_value, secret_text
+from .operations import bool_value, plain_value
 from .sessions import SessionCredentials
 from .tokens import token_state
 from .vault import (
@@ -158,6 +159,7 @@ def _entry_dict(
         "last_used_at": entry.last_used_at,
         "last_used_by_token": entry.last_used_by_token,
         "allowed_token_ids": entry.allowed_token_ids,
+        "ask_first": needs_approval(entry),
         "fields": [
             _field_dict(f, include_values=include_values, include_versions=include_versions)
             for f in entry.fields
@@ -272,6 +274,12 @@ def _plain_field(label: str, value: str) -> dict[str, Any]:
     return {"label": label, "kind": "plain", "value": value}
 
 
+def _ask_first_field(ask_first: bool | None) -> list[dict[str, Any]]:
+    if ask_first is None:
+        return []
+    return [_plain_field(ASK_FIRST_FIELD, "true" if ask_first else "false")]
+
+
 def _api_settings_dict(entry: Entry) -> dict[str, Any]:
     return {
         "base_url": plain_value(entry, "base_url"),
@@ -285,36 +293,11 @@ def _api_settings_dict(entry: Entry) -> dict[str, Any]:
     }
 
 
-def _resolve_entry_ref(state: HubState, ref: str) -> Entry:
-    try:
-        return state.vault.get_entry(ref)
-    except NotFoundError:
-        return state.vault.get_entry_by_name(ref)
-
-
-def _ssh_settings_dict(state: HubState, entry_id: str) -> dict[str, Any]:
-    entry = state.vault.get_entry(entry_id)
-    result: dict[str, Any] = {
+def _ssh_settings_dict(entry: Entry) -> dict[str, Any]:
+    return {
         "entry_type": entry.type,
-        "allow_sudo": bool_value(entry, "allow_sudo", default=False)
-        if entry.type == "ssh_access"
-        else False,
+        "allow_sudo": bool_value(entry, "allow_sudo", default=False),
     }
-    if entry.type == "ssh_access":
-        revealed = state.vault.get_entry(entry_id, reveal_secrets=True)
-        result["sudo_password_configured"] = bool(secret_text(revealed, "sudo_password"))
-    if entry.type == "sudo_linux_admin":
-        machine = plain_value(entry, "machine")
-        linked_id: str | None = None
-        if machine:
-            try:
-                linked = _resolve_entry_ref(state, machine)
-                linked_id = linked.id
-            except HubError:
-                linked_id = None
-        result["linked_ssh_entry"] = machine
-        result["linked_ssh_entry_id"] = linked_id
-    return result
 
 
 def _install_cookies(
@@ -669,7 +652,7 @@ def create_entry(
     entry = state.vault.create_entry(
         name=body.name,
         entry_type=body.entry_type,
-        fields=_fields_to_store(body.fields),
+        fields=_fields_to_store(body.fields) + _ask_first_field(body.ask_first),
         aliases=list(body.aliases),
         description=body.description,
         usage_notes=body.usage_notes,
@@ -717,6 +700,8 @@ def update_entry(
         kwargs["allowed_token_ids"] = body.allowed_token_ids
     if body.fields is not None:
         kwargs["fields"] = _fields_to_store(body.fields)
+    if body.ask_first is not None:
+        kwargs["fields"] = kwargs.get("fields", []) + _ask_first_field(body.ask_first)
     if body.remove_fields is not None:
         kwargs["remove_fields"] = list(body.remove_fields)
     entry = state.vault.update_entry(entry_id, **kwargs)
@@ -946,48 +931,19 @@ def update_ssh_settings(
 ) -> dict[str, Any]:
     state = get_state(request)
     entry = state.vault.get_entry(entry_id)
+    if entry.type != "ssh_access":
+        raise ValidationError("SSH settings apply only to SSH access entries")
     fields: list[dict[str, Any]] = []
-    if entry.type == "ssh_access":
-        if body.linked_ssh_entry is not None:
-            raise ValidationError("linked_ssh_entry applies only to sudo/Linux admin entries")
-        if body.allow_sudo is not None:
-            fields.append(_plain_field("allow_sudo", "true" if body.allow_sudo else "false"))
-        if body.sudo_password is not None and body.sudo_password != "":
-            fields.append(
-                {
-                    "label": "sudo_password",
-                    "kind": "secret",
-                    "value": body.sudo_password,
-                }
-            )
-    elif entry.type == "sudo_linux_admin":
-        if body.allow_sudo is not None or body.sudo_password is not None:
-            raise ValidationError(
-                "allow_sudo and sudo_password apply only to SSH access entries"
-            )
-        if body.linked_ssh_entry is not None:
-            ref = body.linked_ssh_entry.strip()
-            if not ref:
-                raise ValidationError("linked_ssh_entry is required")
-            try:
-                linked = _resolve_entry_ref(state, ref)
-            except NotFoundError:
-                raise ValidationError("linked SSH access entry was not found") from None
-            if linked.type != "ssh_access" or linked.state != "active":
-                raise ValidationError("linked entry must be an active SSH access entry")
-            fields.append(_plain_field("machine", linked.name))
-    else:
-        raise ValidationError("SSH settings apply only to SSH access or sudo/Linux admin entries")
-    with state.vault.change():
-        updated = state.vault.update_entry(
-            entry_id,
-            expected_revision=body.expected_revision,
-            fields=fields,
-        )
-        ssh_settings = _ssh_settings_dict(state, entry_id)
+    if body.allow_sudo is not None:
+        fields.append(_plain_field("allow_sudo", "true" if body.allow_sudo else "false"))
+    updated = state.vault.update_entry(
+        entry_id,
+        expected_revision=body.expected_revision,
+        fields=fields,
+    )
     return {
         "entry": _entry_dict(updated, include_values=True),
-        "ssh_settings": ssh_settings,
+        "ssh_settings": _ssh_settings_dict(updated),
     }
 
 
@@ -1190,6 +1146,52 @@ def reject_retirement(
     _: CsrfDep,
 ) -> dict[str, Any]:
     return _decide_retirement(request, request_id, approve=False, note=body.note)
+
+
+# ---- approvals ("Ask me first") -------------------------------------------
+
+
+def _approval_dict(item: ApprovalRequest) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "tool": item.tool,
+        "entry_id": item.entry_id,
+        "entry_name": item.entry_name,
+        "entry_revision": item.entry_revision,
+        "token_id": item.token_id,
+        "token_name": item.token_name,
+        "source_ip": item.source_ip,
+        "summary": item.summary,
+        "status": item.status,
+        "created_at": item.created_at,
+        "decided_at": item.decided_at,
+        "used_at": item.used_at,
+        "ended_at": item.ended_at,
+        "ended_reason": item.ended_reason,
+    }
+
+
+@router.get("/approvals")
+def list_approvals(request: Request, _: OwnerDep) -> dict[str, Any]:
+    """The waiting requests, oldest first, then the last 50 decided or ended ones."""
+    state = get_state(request)
+    waiting = state.approvals.waiting()
+    return {
+        "requests": [_approval_dict(item) for item in [*waiting, *state.approvals.recent()]],
+        "counts": {"pending": len(waiting)},
+    }
+
+
+@router.post("/approvals/{approval_id}/allow")
+def allow_approval(request: Request, approval_id: str, _: CsrfDep) -> dict[str, Any]:
+    state = get_state(request)
+    return {"request": _approval_dict(state.approvals.decide(approval_id, allow=True))}
+
+
+@router.post("/approvals/{approval_id}/refuse")
+def refuse_approval(request: Request, approval_id: str, _: CsrfDep) -> dict[str, Any]:
+    state = get_state(request)
+    return {"request": _approval_dict(state.approvals.decide(approval_id, allow=False))}
 
 
 # ---- activity ------------------------------------------------------------

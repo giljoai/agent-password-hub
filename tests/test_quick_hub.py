@@ -36,9 +36,11 @@ import password_hub.website as website_module
 from password_hub import Vault
 from password_hub.activity import ActivityLog
 from password_hub.api_call import ApiCallEngine
+from password_hub.approvals import ASK_FIRST_FIELD
 from password_hub.backup import commit_restore
 from password_hub.db import Database
 from password_hub.errors import (
+    ApprovalRequiredError,
     BackupError,
     DatabaseBusyError,
     HubError,
@@ -807,6 +809,9 @@ OWNER_ROUTES: dict[str, Any] = {
     "PATCH /api/v1/tokens/{token_id}/name": {"name": "stolen"},
     "PATCH /api/v1/tokens/{token_id}/entries": {"entry_scope": "all_active"},
     "POST /api/v1/tokens/{token_id}/revoke": {},
+    "GET /api/v1/approvals": {},
+    "POST /api/v1/approvals/{approval_id}/allow": {},
+    "POST /api/v1/approvals/{approval_id}/refuse": {},
     "GET /api/v1/retirement-requests": {},
     "GET /api/v1/retirement-requests/{request_id}": {},
     "POST /api/v1/retirement-requests/{request_id}/decide": {"approve": True},
@@ -850,6 +855,9 @@ OWNER_ROUTES: dict[str, Any] = {
     "POST /tokens/{token_id}/name": {"name": "stolen"},
     "POST /tokens/{token_id}/entries": {"entry_scope": "all_active"},
     "POST /tokens/{token_id}/revoke": {},
+    "GET /approvals": {},
+    "POST /approvals/{approval_id}/allow": {},
+    "POST /approvals/{approval_id}/refuse": {},
     "GET /retirement-requests": {},
     "POST /retirement-requests/{request_id}/approve": {},
     "POST /retirement-requests/{request_id}/reject": {},
@@ -917,6 +925,14 @@ def test_no_request_of_a_dead_session_does_anything(
     asked = state.maintenance.request_retirement(
         token=token, entry_ref=hub.entry.id, reason=None, source_ip=None
     )
+    # A use that really waits for the owner: a dead session must not allow or refuse it.
+    ask = [{"label": ASK_FIRST_FIELD, "kind": "plain", "value": "true"}]
+    asks_first = vault.create_entry(name="Asks first", entry_type="other", fields=ask)
+    with pytest.raises(ApprovalRequiredError):
+        state.approvals.require(
+            token=token, entry=asks_first, tool="use_secret", params={}, summary="synthetic"
+        )
+    [waits] = state.approvals.waiting()
     data = vault.create_backup()
     proposal = ImportProposal(name="Stolen", entry_type="other", description="", fields={})
     state.import_proposals["synthetic"] = ([proposal], time.time())
@@ -947,6 +963,7 @@ def test_no_request_of_a_dead_session_does_anything(
         kind = SSH if "ssh" in path else ENTRY
         for part, value in (
             ("{entry_id}", kind), ("{token_id}", token.id), ("{request_id}", asked.id),
+            ("{approval_id}", waits.id),
             ("{import_id}", "synthetic"), (ENTRY, hub.entry.id), (SSH, remote.ssh_entry.id),
         ):
             path = path.replace(part, value)

@@ -26,8 +26,9 @@ MIGRATION_FILES = (
     "006_owner_discovery.sql",
     "007_token_client.sql",
     "008_token_end.sql",
+    "009_approvals.sql",
 )
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # How long a call waits while another process uses the database, and in which steps.
 BUSY_SECONDS = 5.0
@@ -353,6 +354,7 @@ class Database:
             "mcp_deposits",
             "retirement_requests",
             "deposit_invalidations",
+            "approval_requests",
         ]
         out: dict[str, list[dict[str, Any]]] = {}
         with self.use() as conn:

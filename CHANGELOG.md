@@ -5,16 +5,27 @@ Versions follow the `pyproject.toml` version; the project is a self-hosted,
 single-owner credential service for private LANs and publishes nothing
 automatically.
 
-## Unreleased
+## 1.0.0rc3 — community release candidate, 2026-12-22
 
-- **Security:** a command sent with sudo could read the stored sudo password and return
-  it in an encoded form. This needed an entry with **Allow sudo** on and a stored sudo
-  password. The command can no longer read it. If you used such an entry in an earlier
-  version, change that sudo password.
-- **Changed behavior:** with a stored sudo password, the whole command runs as root, not
-  only its first part. Do not start the command with sudo options such as `-u`. The command
-  runs in `sh`. A server that allows sudo for some commands only refuses this; use a
-  passwordless rule there and store no sudo password.
+- **Security:** in earlier versions, a command sent with sudo could read the stored sudo
+  password and return it in an encoded form. This needed an entry with **Allow sudo** on
+  and a stored sudo password. If you used such an entry, change that sudo password.
+- **The hub stores and sends no sudo password.** `ssh_run` with sudo sends `sudo -n` and
+  works only with a passwordless sudo rule that you set on the server. The sudo password
+  field is gone from SSH entries. An old vault can still hold one: remove it on the
+  entry page. The **Sudo / Linux admin** entry type is now for the owner only.
+- **Changed behavior:** `ssh_run` gives the command no input (stdin). The owner API is
+  version 3.0.0: `PATCH /entries/{id}/ssh-settings` takes `allow_sudo` only.
+- **New tool `run_with_secret`:** the agent gives its own command, and the hub returns one
+  line that runs it with the secrets in that program's environment only. If a value
+  cannot be fetched, the command does not run. `use_secret` stays for a program that
+  needs the value as input or as a file.
+- **New switch "Ask me first" per entry:** with it on, each agent use (`call_api`,
+  `ssh_run`, `use_secret`, `run_with_secret`) waits until you allow that exact use on the
+  new **Approvals** page. One approval is for one use. The switch is off by default.
+  The database schema is now version 9; make a backup before you update.
+- The **Approvals** page shows the start of the data of a `call_api` request, with the
+  entry's known secrets replaced.
 - Say more clearly what one-time links, SSH access and **Allow sudo** give to an agent.
 
 ## 1.0.0rc2 — community release candidate, 2026-12-20

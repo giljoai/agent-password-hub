@@ -13,8 +13,9 @@ from .vault import Vault
 DEFAULT_SERVER_INSTRUCTIONS = (
     "This is Giljo Agent Password HUB (APH), the owner's credential hub. Before asking "
     "the owner for any password, key or token, search here. Prefer `call_api` and "
-    "`ssh_run` so the secret never leaves the hub. Use `use_secret` only when a tool on "
-    "this machine needs the value. Run the returned command as given. Never print, echo, "
+    "`ssh_run` so the secret never leaves the hub. To run a program on this machine "
+    "with a secret, use `run_with_secret`. Use `use_secret` only when a program needs "
+    "the value on stdin or as a file. Run the returned command as given. Never print, echo, "
     "log or save a fetched value, never write it to a file unless the returned command "
     "does so, and never repeat it in a message."
 )

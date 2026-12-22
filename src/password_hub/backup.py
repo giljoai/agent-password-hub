@@ -43,6 +43,7 @@ TABLE_ORDER = [
     "mcp_deposits",
     "retirement_requests",
     "deposit_invalidations",
+    "approval_requests",
 ]
 TABLE_MIN_SCHEMA_VERSION: dict[str, int] = {
     "meta": 1,
@@ -59,6 +60,7 @@ TABLE_MIN_SCHEMA_VERSION: dict[str, int] = {
     "mcp_deposits": 4,
     "retirement_requests": 4,
     "deposit_invalidations": 5,
+    "approval_requests": 9,
 }
 TABLE_COLUMNS: dict[str, set[str]] = {
     "meta": {"key", "value"},
@@ -185,6 +187,24 @@ TABLE_COLUMNS: dict[str, set[str]] = {
         "ticket_hash",
         "reason",
         "invalidated_at",
+    },
+    "approval_requests": {
+        "id",
+        "fingerprint",
+        "tool",
+        "entry_id",
+        "entry_name",
+        "entry_revision",
+        "token_id",
+        "token_name",
+        "source_ip",
+        "summary",
+        "status",
+        "created_at",
+        "decided_at",
+        "used_at",
+        "ended_at",
+        "ended_reason",
     },
 }
 # Columns that came after their table: since which schema version, and the value that a
@@ -509,6 +529,7 @@ def _expected_staged_tables(
     }
     expected["owner_sessions"] = []
     expected["fetch_links"] = []
+    expected["approval_requests"] = []
     for table, columns in LATER_COLUMNS.items():
         for row in expected[table]:
             for column, (_, value) in columns.items():
@@ -624,6 +645,8 @@ def _stage_database(
                 # revive access against the restored vault.
                 conn.execute("DELETE FROM owner_sessions")
                 conn.execute("DELETE FROM fetch_links")
+                # An owner's Allow from before the backup must not work again.
+                conn.execute("DELETE FROM approval_requests")
                 # Every ticket present in the backup is permanently invalidated in
                 # the same transaction as the restore, including tickets from older
                 # builds without the invalidation ledger; history rows stay.

@@ -5,9 +5,13 @@ Base path: `/api/v1`. All responses, including errors, carry
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer`).
 
-Contract version: 2.0.0. It removes `POST /auth/unlock-keyfile`, which now returns
-404. A key file opens the vault at process start and never creates a session. The
-base path stays `/api/v1`.
+Contract version: 3.0.0. It removes `sudo_password` and `linked_ssh_entry` from
+`PATCH /entries/{id}/ssh-settings` and `sudo_password_configured`,
+`linked_ssh_entry` and `linked_ssh_entry_id` from its answer: the hub stores and
+sends no sudo password. A request that still sends one of them is refused with
+`VALIDATION_ERROR` and nothing is stored. Version 2.0.0 removed
+`POST /auth/unlock-keyfile`, which returns 404. A key file opens the vault at
+process start and never creates a session. The base path stays `/api/v1`.
 
 ## Errors
 
@@ -70,6 +74,9 @@ only `loc`, `msg`, and `type`.
 | `OPERATION_FAILED` | 502 | Upstream API/SSH operation failed (generic message) |
 | `OPERATION_TIMEOUT` | 504 | Upstream API/SSH operation timed out |
 | `HUB_MODE_NOT_ALLOWED` | 403 | Entry is not enabled for hub-mode operations |
+| `APPROVAL_REQUIRED` | 403 | Agent tools only: the entry asks the owner first, and this call is not allowed yet |
+| `APPROVAL_REFUSED` | 403 | Agent tools only: the owner refused this call |
+| `APPROVAL_LIMIT` | 429 | Agent tools only: 20 requests of the token already wait for the owner |
 
 ## Authentication and sessions
 
@@ -144,13 +151,43 @@ List responses never include field values.
 Create/update body: `name`, `entry_type`, `fields` (`label`, optional `kind`,
 `value` or `value_base64`, optional `description`), `aliases`, `description`,
 `usage_notes`, `environment`, `allowed_modes` (`hub`/`fetch`/`owner_only`),
-`allowed_token_ids`, plus update flags `clear_environment`,
-`clear_allowed_token_ids`, `remove_fields`.
+`allowed_token_ids`, `ask_first` (bool, optional), plus update flags
+`clear_environment`, `clear_allowed_token_ids`, `remove_fields`.
+
+Every entry in a response has `ask_first` (bool): the "Ask me first" switch. It is
+stored as the plain field `ask_first` with the value `true` or `false`, so it also
+shows in `fields`. Omit it on update to keep it as it is.
+
+## Approvals
+
+For an entry with `ask_first` on, each agent use waits until the owner allows it.
+`docs/mcp.md` describes the agent side. Owner calls such as `api-call` and `ssh-run`
+are never held.
+
+| Route | Request | Response |
+|---|---|---|
+| `GET /approvals` | session | `{requests, counts: {pending}}`. `requests` has the waiting ones first, oldest first, then the last 50 that are decided or ended, newest first |
+| `POST /approvals/{id}/allow` | CSRF, no body | `{request}` with `status: "allowed"`. The agent can send the same call again one time within 5 minutes |
+| `POST /approvals/{id}/refuse` | CSRF, no body | `{request}` with `status: "refused"` |
+
+A request has `id`, `tool` (`call_api`, `ssh_run`, `use_secret` or `run_with_secret`),
+`entry_id`, `entry_name`, `entry_revision`, `token_id`, `token_name`, `source_ip`,
+`summary`, `status`, `created_at`, `decided_at`, `used_at`, `ended_at` and
+`ended_reason`. `status` is `pending`, `allowed`, `used`, `refused` or `ended`.
+`ended_reason` is `no_answer` (10 minutes without a decision), `not_used` (allowed but
+not used within 5 minutes), `token` (the token was revoked or ended) or `entry` (the
+entry was changed or retired). `summary` is the text for the owner: the command, the
+request line with header names, the body size and the start of the body, or the field label. Known secret values
+of the entry are replaced in it, and it is cut at 2000 characters. It never holds a
+secret value by design, but it is text from an agent: show it as text only.
+
+Allow or refuse for a request that is not `pending` any more returns `CONFLICT`. An
+unknown id returns `NOT_FOUND`. The hub keeps the last 200 finished requests.
 
 ## Operations
 
 All mutations require the session cookie, `X-CSRF-Token`, and `expected_revision`
-where shown. Secret values (private keys, sudo passwords) are never returned. Key
+where shown. Secret values (private keys) are never returned. Key
 material is only accepted on import; the generated key response contains the public
 key and a copyable instruction.
 
@@ -162,9 +199,9 @@ key and a copyable instruction.
 | `GET /entries/{id}/ssh/host-key` | session | `{entry, pinned, fingerprint?, accepted_at?, verified_at?, pending, pending_fingerprint?}` |
 | `POST /entries/{id}/ssh/accept-host-key` | CSRF | `{entry, fingerprint, accepted_at}` for a pending changed host key |
 | `PATCH /entries/{id}/api-settings` | CSRF `{expected_revision, base_url?, attach_mode?, header_name?, header_prefix?, query_param_name?, username?, allow_writes?}` | `{entry, api_settings}`; API entries only; header mode requires `header_name`; a blank optional value clears it (a blank `query_param_name` falls back to `api_key`); base values are validated |
-| `PATCH /entries/{id}/ssh-settings` | CSRF `{expected_revision, allow_sudo?, sudo_password?, linked_ssh_entry?}` | `{entry, ssh_settings}`; `allow_sudo`/`sudo_password` apply to SSH access entries (blank password keeps the current value), `linked_ssh_entry` applies to sudo/Linux admin entries and must name an active SSH access entry (stored as `machine`) |
+| `PATCH /entries/{id}/ssh-settings` | CSRF `{expected_revision, allow_sudo?}` | `{entry, ssh_settings}` with `ssh_settings` = `{entry_type, allow_sudo}`; SSH access entries only. Any other field, also `sudo_password`, is refused |
 | `POST /entries/{id}/api-call` | CSRF `{field?, method?, path?, query?, headers?, body?}` | Hub `call_api` result `{status, headers, body, truncated}`; secrets redacted |
-| `POST /entries/{id}/ssh-run` | CSRF `{command, sudo?, timeout_seconds?}` | Hub `ssh_run` result `{exit_code, stdout, stderr, truncated}`; secrets redacted |
+| `POST /entries/{id}/ssh-run` | CSRF `{command, sudo?, timeout_seconds?}` | Hub `ssh_run` result `{exit_code, stdout, stderr, truncated}`; secrets redacted. `sudo` runs `sudo -n COMMAND` with no stdin and needs a passwordless sudo rule on the server |
 
 ## Tokens and activity
 

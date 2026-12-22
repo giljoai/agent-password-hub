@@ -190,6 +190,7 @@ TOOLS: dict[str, tuple[dict[str, Any], str]] = {
     "search": ({"query": "synthetic"}, "Synthetic both"),
     "get_entry": ({"entry": "Synthetic both"}, "how_to_use"),
     "use_secret": ({"entry": "Synthetic both", "field": "token", "shell": "bash"}, "/t/"),
+    "run_with_secret": ({"entry": "Synthetic both", "command": "true", "shell": "bash"}, "/t/"),
     "call_api": ({"entry": "Synthetic write API"}, REMOTE_OUTPUT),
     "ssh_run": ({"entry": "Synthetic SSH", "command": "synthetic"}, REMOTE_OUTPUT),
     "create_entry": ({"entry_type": "api_key_or_token", "metadata": {"name": "New"}}, "/deposit/"),
@@ -634,7 +635,7 @@ def test_tokens_from_before_never_end(
         )
     vault = Vault(path)
     vault.unlock(facts["password"])
-    assert vault._require_unlocked().schema_version == 8
+    assert vault._require_unlocked().schema_version == 9
     clock.time += 3650 * DAY
     for name, raw in facts["live"].items():
         token = vault.verify_token(raw)
@@ -667,6 +668,7 @@ def test_settings_from_a_much_older_backup_are_restored(tmp_path: Path) -> None:
     vault, _key = Vault.create(tmp_path / "vault.db", PASSWORD)
     SettingsService(vault).update(link_lifetime_seconds=99)
     tables = vault._require_unlocked().dump_tables()
+    del tables["approval_requests"]  # came with schema 9
     for row in tables["settings"]:
         del row["show_owner_only_metadata"]
     keys = {"envelopes": Keyring.load(vault.db_path).envelopes_dict()}
@@ -694,7 +696,7 @@ def test_fixture_is_really_version_7(schema_7: tuple[Path, dict[str, Any]]) -> N
     assert "client_name" in columns and "expires_at" not in columns
     conn.close()
     assert json.loads((folder / "vault.gph-backup").read_text())["schema_version"] == 7
-    assert Database(path, key).schema_version == 8
+    assert Database(path, key).schema_version == 9
 
 
 def test_record_of_a_refusal_is_found_without_reading_all_activity(hub: Hub) -> None:

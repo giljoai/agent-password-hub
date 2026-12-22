@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="workflow">
+<div class="page-head">
+  <div>
+    <h1 id="approvals-heading">Approvals</h1>
+    <p class="page-intro">An entry with “Ask me first” waits here each time an agent wants to use it. The hub does nothing for the agent until you say yes. Your yes is for that one use only.</p>
+  </div>
+  <nav class="wf-links" aria-label="Approvals">
+    <a href="/approvals"><span class="mdi mdi-refresh" aria-hidden="true"></span> Refresh</a>
+  </nav>
+</div>
+{% if waiting %}
+<div class="wf-queue" id="approval-queue">
+  {% for r in waiting %}
+  <article class="card request-card" id="request-{{ r.id }}" data-request-id="{{ r.id }}" data-request-status="{{ r.status }}" aria-label="Request to use {{ r.entry_name }}">
+    <header class="request-head">
+      <h2><span class="mdi mdi-shield-check-outline" aria-hidden="true"></span> {{ r.entry_name }}</h2>
+      <span class="badge request-status status-pending">waits for you</span>
+    </header>
+    <dl class="meta-grid">
+      <dt>Asked by</dt><dd><strong>{{ r.token_name }}</strong>{% if r.source_ip %} <span class="hint">from {{ r.source_ip }}</span>{% endif %}</dd>
+      <dt>Entry</dt><dd><a href="/entries/{{ r.entry_id }}">{{ r.entry_name }}</a></dd>
+      <dt>Asked</dt><dd>{{ r.created_at|localtime }}</dd>
+      <dt>{{ r.what }} <span class="hint">({{ r.tool }})</span></dt><dd><pre class="mono-value">{{ r.summary }}</pre></dd>
+    </dl>
+    <p class="hint">The request ends by itself 10 minutes after it was made. After your yes, the agent has 5 minutes to use it.</p>
+    <div class="request-actions">
+      <form method="post" action="/approvals/{{ r.id }}/allow" class="form-stack request-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-primary" data-allow-request="{{ r.id }}">Allow once</button>
+      </form>
+      <form method="post" action="/approvals/{{ r.id }}/refuse" class="form-stack request-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-danger" data-refuse-request="{{ r.id }}">Refuse</button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<section class="card entry-empty">
+  <span class="mdi mdi-shield-check-outline" aria-hidden="true"></span>
+  <h2>Nothing waits for you</h2>
+  <p>Turn on “Ask me first” on the page of an entry. Then each use by an agent waits here for your yes.</p>
+  <p><a class="btn btn-secondary" href="/entries">Open the entries</a></p>
+</section>
+{% endif %}
+{% if recent %}
+<section class="card" aria-labelledby="recent-title">
+  <h2 id="recent-title">The last {{ recent|length }} that are done</h2>
+  <table class="data-table list-table" aria-label="Requests that are done">
+    <thead><tr><th scope="col">Entry</th><th scope="col">Asked by</th><th scope="col">What</th><th scope="col">Asked</th><th scope="col">Result</th></tr></thead>
+    <tbody>
+    {% for r in recent %}
+    <tr data-request-id="{{ r.id }}" data-request-status="{{ r.status }}">
+      <td data-label="Entry"><a href="/entries/{{ r.entry_id }}">{{ r.entry_name }}</a></td>
+      <td data-label="Asked by">{{ r.token_name }}</td>
+      <td data-label="What"><pre class="mono-value">{{ r.summary }}</pre></td>
+      <td data-label="Asked">{{ r.created_at|friendly }}</td>
+      <td data-label="Result">{{ r.result }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,7 +1,8 @@
 """Streamable HTTP MCP server for the Giljo Agent Password HUB.
 
 The server exposes discovery tools (``search``, ``get_entry``) and hub-side use tools
-(``use_secret``, ``call_api``, ``ssh_run``). No tool ever returns a secret value.
+(``use_secret``, ``run_with_secret``, ``call_api``, ``ssh_run``). No tool ever returns a
+secret value.
 Authentication is a static bearer token checked on every HTTP request and again in
 every tool call against the core token store.
 """
@@ -25,6 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .approvals import needs_approval, require_approval
 from .discovery import entry_ip_address
 from .errors import (
     DatabaseBusyError,
@@ -34,6 +36,8 @@ from .errors import (
     VaultDiskError,
 )
 from .hub_state import HubState
+from .models import AgentToken, Entry
+from .run_line import VALID_SHELLS, build_line, check_command, check_env_names, env_name_from_label
 from .settings import DEFAULT_SERVER_INSTRUCTIONS
 from .tokens import insecure_mcp_enabled
 from .types import get_type
@@ -41,13 +45,16 @@ from .workers import AGENTS
 
 MCP_SERVER_NAME = "giljo_aph"
 MCP_SERVER_VERSION = "0.3.0a1"
-# Versioned MCP tool contract. The five discovery/use tools are unchanged; the four
-# scoped maintenance tools are additive and default-off through owner grants.
+# Versioned MCP tool contract. Five discovery/use tools are at 0.2, ``run_with_secret``
+# has its own version, and the four scoped maintenance tools are default-off through
+# owner grants.
 MCP_TOOL_CONTRACT_VERSION = "2026-12-scoped-maintenance-1"
+RUN_WITH_SECRET_CONTRACT_VERSION = "2026-12-run-with-secret-1"
 MCP_TOOL_CONTRACTS: dict[str, str] = {
     "search": "0.2",
     "get_entry": "0.2",
     "use_secret": "0.2",
+    "run_with_secret": RUN_WITH_SECRET_CONTRACT_VERSION,
     "call_api": "0.2",
     "ssh_run": "0.2",
     "create_entry": MCP_TOOL_CONTRACT_VERSION,
@@ -68,8 +75,6 @@ HANDLING_RULES = (
     "value, never write it to a file unless the returned command does so, and never "
     "repeat it in a message."
 )
-
-VALID_SHELLS = ("bash", "powershell")
 
 CALL_API_BODY_SCHEMA = {
     "anyOf": [
@@ -156,6 +161,48 @@ def _auth(
 
 def _hub_error_as_tool_error(exc: HubError) -> ToolError:
     return ToolError(f"{exc.code}: {exc.message}")
+
+
+def _fetchable_entry(
+    hub: HubState, raw_token: str, entry: str, source_ip: str | None
+) -> tuple[AgentToken, Entry]:
+    """The one place that decides if this token may fetch a value of this entry.
+
+    ``use_secret`` and ``run_with_secret`` both call it before they make a link.
+    The link service checks the token's scope again when it makes each link.
+    """
+    token = hub.vault.verify_token(raw_token)
+    found = hub.vault.agent_get_entry(raw_token, entry, source_address=source_ip)
+    if found.state != "active":
+        raise HubError("Entry not found", code="NOT_FOUND")
+    if "owner_only" in found.allowed_modes or "fetch" not in found.allowed_modes:
+        raise ValidationError("Fetch mode is not enabled for this entry")
+    return token, found
+
+
+def _require_fields(found: Entry, labels: Any) -> None:
+    known = {f.label for f in found.fields}
+    if any(label not in known for label in labels):
+        raise HubError("Field not found", code="NOT_FOUND")
+
+
+def _env_for_run(found: Entry, env: Any) -> dict[str, str]:
+    """Which variable gets which field. Without ``env``: every secret field."""
+    if env is None:
+        labels = [f.label for f in found.fields if f.kind == "secret"]
+        if not labels:
+            raise ValidationError("This entry has no secret field")
+        names = [env_name_from_label(label) for label in labels]
+        if len(set(names)) != len(names):
+            raise ValidationError(
+                "Two field labels give the same env name. Pass env with a name for each field"
+            )
+        return dict(zip(names, labels, strict=True))
+    if not isinstance(env, dict):
+        raise ValidationError("env must be an object of env name to field label")
+    if any(not isinstance(label, str) or not label for label in env.values()):
+        raise ValidationError("Each env value must be a field label")
+    return dict(env)
 
 
 def _field_labels_from_arguments(fields: Any) -> list[dict[str, Any]]:
@@ -265,13 +312,21 @@ def _entry_detail_payload(entry: Any) -> dict[str, Any]:
         how_to_use.append("This entry is owner-only and cannot be used or fetched by agents.")
     elif "fetch" in entry.allowed_modes:
         how_to_use.append(
-            "Use use_secret(entry, field, shell) for a fetch-enabled field; it returns a "
-            "one-time command template. Run the returned command as given."
+            "Use run_with_secret(entry, command, shell) to run a program on this machine "
+            "with the secret in its environment. Use use_secret(entry, field, shell) only "
+            "when a program needs the value on stdin or as a file. Run the returned "
+            "command as given."
         )
     else:
         how_to_use.append("Fetch mode is not enabled for this entry.")
     if guidance:
         how_to_use.append(guidance)
+    ask_first = "owner_only" not in entry.allowed_modes and needs_approval(entry)
+    if ask_first:
+        how_to_use.append(
+            "The owner must allow each use of this entry on the hub website. A use fails "
+            "with APPROVAL_REQUIRED until then. Ask the owner, then send the same call again."
+        )
     return {
         "id": entry.id,
         "name": entry.name,
@@ -285,12 +340,13 @@ def _entry_detail_payload(entry: Any) -> dict[str, Any]:
         "ip_address": entry_ip_address(entry),
         "revision": entry.revision,
         "fields": fields,
+        "ask_first": ask_first,
         "how_to_use": how_to_use,
     }
 
 
 def create_mcp_server() -> MCPServer:
-    """Build the MCP server with the five agent tools."""
+    """Build the MCP server with its agent tools."""
     server = MCPServer(
         name=MCP_SERVER_NAME,
         version=MCP_SERVER_VERSION,
@@ -358,14 +414,18 @@ def create_mcp_server() -> MCPServer:
         if shell not in VALID_SHELLS:
             raise ToolError("VALIDATION_ERROR: shell must be 'bash' or 'powershell'")
         try:
-            token = hub.vault.verify_token(raw_token)
-            found = hub.vault.agent_get_entry(raw_token, entry, source_address=source_ip)
-            if found.state != "active":
-                raise HubError("Entry not found", code="NOT_FOUND")
-            if "owner_only" in found.allowed_modes or "fetch" not in found.allowed_modes:
-                raise ValidationError("Fetch mode is not enabled for this entry")
-            if not any(f.label == field for f in found.fields):
-                raise HubError("Field not found", code="NOT_FOUND")
+            token, found = _fetchable_entry(hub, raw_token, entry, source_ip)
+            _require_fields(found, [field])
+            # "Ask me first": no link exists before the owner allows this use.
+            require_approval(
+                hub.vault,
+                token=token,
+                entry=found,
+                tool="use_secret",
+                params={"field": field, "shell": shell},
+                summary=f"Field: {field}\nCommand for: {shell}",
+                source_address=source_ip,
+            )
             issued = hub.fetch_links.issue(
                 entry_id=found.id,
                 field_label=field,
@@ -391,6 +451,81 @@ def create_mcp_server() -> MCPServer:
             "command": command,
             "expires_at": issued.expires_at,
             "lifetime_seconds": issued.lifetime_seconds,
+            "handling_rules": HANDLING_RULES,
+        }
+        return json.dumps(payload, sort_keys=True)
+
+    @tool(
+        name="run_with_secret",
+        meta=_contract_meta("run_with_secret"),
+        description=(
+            "Run a program on this machine with secrets of a fetch-enabled active entry "
+            "in its environment. Give your own command line as command, and the shell "
+            "(bash, or powershell with curl.exe). env maps each variable name to a field "
+            "label, for example {\"PGPASSWORD\": \"password\"}. Without env, every secret "
+            "field is set under its label in upper case. Returns one ready-to-run line "
+            "with a one-time link for each variable. Run that line as given. It stops "
+            "without running your command if a value cannot be fetched. "
+            "The secret value is not returned."
+        ),
+    )
+    def run_with_secret(
+        entry: str,
+        command: str,
+        shell: str,
+        ctx: Context[Any, Any],
+        env: dict[str, str] | None = None,
+    ) -> str:
+        hub, request, raw_token, _host, source_ip = _auth(ctx)
+        if shell not in VALID_SHELLS:
+            raise ToolError("VALIDATION_ERROR: shell must be 'bash' or 'powershell'")
+        try:
+            token, found = _fetchable_entry(hub, raw_token, entry, source_ip)
+            # Everything is checked before the first link is made.
+            fields_by_name = _env_for_run(found, env)
+            check_env_names(list(fields_by_name), shell)
+            _require_fields(found, fields_by_name.values())
+            check_command(command)
+            # "Ask me first": no link exists before the owner allows this exact run.
+            require_approval(
+                hub.vault,
+                token=token,
+                entry=found,
+                tool="run_with_secret",
+                params={"command": command, "shell": shell, "env": fields_by_name},
+                summary=(
+                    f"Command: {command}\n"
+                    f"Fields: {', '.join(fields_by_name.values())}\n"
+                    f"Command for: {shell}"
+                ),
+                source_address=source_ip,
+            )
+            issued = [
+                hub.fetch_links.issue(
+                    entry_id=found.id,
+                    field_label=label,
+                    token_id=token.id,
+                    source_ip=source_ip,
+                )
+                for label in fields_by_name.values()
+            ]
+            line = build_line(
+                shell,
+                command,
+                [
+                    (name, _hub_url(request, hub, link.path))
+                    for name, link in zip(fields_by_name, issued, strict=True)
+                ],
+            )
+        except HubError as exc:
+            raise _hub_error_as_tool_error(exc) from None
+        payload = {
+            "entry": found.name,
+            "shell": shell,
+            "command": line,
+            "env_names": list(fields_by_name),
+            "expires_at": min(link.expires_at for link in issued),
+            "lifetime_seconds": min(link.lifetime_seconds for link in issued),
             "handling_rules": HANDLING_RULES,
         }
         return json.dumps(payload, sort_keys=True)
@@ -447,7 +582,9 @@ def create_mcp_server() -> MCPServer:
         description=(
             "Connect to the entry's stored SSH host with the hub-held key and run one "
             "command. Host keys must match the pinned key; sudo requires allow_sudo; "
-            "output is capped and entry secrets are redacted before returning."
+            "output is capped and entry secrets are redacted before returning. "
+            "sudo works only with a passwordless sudo rule on the server. The hub "
+            "sends no sudo password."
         ),
     )
     async def ssh_run(

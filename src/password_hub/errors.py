@@ -290,6 +290,35 @@ class HubModeNotAllowedError(HubError):
     code = "HUB_MODE_NOT_ALLOWED"
 
 
+class ApprovalRequiredError(HubError):
+    """The entry asks the owner first, and the owner did not allow this use yet."""
+
+    code = "APPROVAL_REQUIRED"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The owner must allow this use on the hub website. Ask the owner, then send "
+            "the same call again."
+        )
+
+
+class ApprovalRefusedError(HubError):
+    code = "APPROVAL_REFUSED"
+
+    def __init__(self) -> None:
+        super().__init__("The owner refused this use.")
+
+
+class ApprovalLimitError(HubError):
+    code = "APPROVAL_LIMIT"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Too many of your requests wait for the owner. Ask the owner to decide them, "
+            "or wait 10 minutes."
+        )
+
+
 # Answers that say nothing about the password or the request itself. The website, the
 # owner API and deposits use the same status for them.
 UNAVAILABLE_STATUS = {

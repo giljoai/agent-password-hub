@@ -168,7 +168,7 @@ async def start_ssh_server(
         cmd_raw = process.command
         cmd = cmd_raw.decode() if isinstance(cmd_raw, bytes) else str(cmd_raw)
         data = b""
-        if process.stdin is not None and "sudo -S" in cmd:
+        if process.stdin is not None and cmd.startswith("sudo"):
             try:
                 raw = await process.stdin.read()
                 data = raw.encode() if isinstance(raw, str) else bytes(raw)
@@ -410,7 +410,7 @@ def test_owner_api_and_ssh_settings_validation(tmp_path: Path) -> None:
         assert conflict.status_code == 409
         assert conflict.json()["error"]["code"] == "CONFLICT"
 
-        # SSH entry with sudo settings; sudo password never comes back.
+        # SSH entry: the hub takes no sudo password. The request is refused whole.
         ssh_entry = create_entry_api(
             client,
             csrf,
@@ -423,35 +423,54 @@ def test_owner_api_and_ssh_settings_validation(tmp_path: Path) -> None:
             ],
             name="SSH Target",
         )
+        for refused_field in ("sudo_password", "linked_ssh_entry"):
+            refused = client.patch(
+                f"/api/v1/entries/{ssh_entry['id']}/ssh-settings",
+                headers={CSRF: csrf},
+                json={
+                    "expected_revision": ssh_entry["revision"],
+                    "allow_sudo": True,
+                    refused_field: SUDO_CANARY,
+                },
+            )
+            assert refused.status_code == 400, refused.text
+            assert refused.json()["error"]["code"] == "VALIDATION_ERROR"
+            assert SUDO_CANARY not in refused.text
+        stored = app.state.hub.vault.get_entry(ssh_entry["id"], reveal_secrets=True)
+        assert stored.revision == ssh_entry["revision"]
+        assert {f.label for f in stored.fields} == {"host", "port", "username", "private_key"}
+
         sudo_settings = client.patch(
             f"/api/v1/entries/{ssh_entry['id']}/ssh-settings",
             headers={CSRF: csrf},
-            json={
-                "expected_revision": ssh_entry["revision"],
-                "allow_sudo": True,
-                "sudo_password": SUDO_CANARY,
-            },
+            json={"expected_revision": ssh_entry["revision"], "allow_sudo": True},
         )
         assert sudo_settings.status_code == 200, sudo_settings.text
-        assert sudo_settings.json()["ssh_settings"]["allow_sudo"] is True
-        assert sudo_settings.json()["ssh_settings"]["sudo_password_configured"] is True
-        assert SUDO_CANARY not in sudo_settings.text
-        assert "sudo_password" not in sudo_settings.json()["ssh_settings"]
+        assert sudo_settings.json()["ssh_settings"] == {
+            "entry_type": "ssh_access",
+            "allow_sudo": True,
+        }
 
-        # Blank sudo password keeps the current value.
-        current_rev = sudo_settings.json()["entry"]["revision"]
+        # An old vault can hold a sudo_password field. The answer never tells its value.
+        old_field = client.patch(
+            f"/api/v1/entries/{ssh_entry['id']}",
+            headers={CSRF: csrf},
+            json={
+                "expected_revision": sudo_settings.json()["entry"]["revision"],
+                "fields": [{"label": "sudo_password", "kind": "secret", "value": SUDO_CANARY}],
+            },
+        )
+        assert old_field.status_code == 200, old_field.text
         kept = client.patch(
             f"/api/v1/entries/{ssh_entry['id']}/ssh-settings",
             headers={CSRF: csrf},
-            json={"expected_revision": current_rev, "sudo_password": ""},
+            json={"expected_revision": old_field.json()["entry"]["revision"]},
         )
-        assert kept.status_code == 200
-        stored = app.state.hub.vault.get_entry(ssh_entry["id"], reveal_secrets=True)
-        sudo_field = next(f for f in stored.fields if f.label == "sudo_password")
-        assert sudo_field.value == SUDO_CANARY
+        assert kept.status_code == 200, kept.text
+        assert kept.json()["ssh_settings"] == {"entry_type": "ssh_access", "allow_sudo": True}
         assert SUDO_CANARY not in kept.text
 
-        # Sudo / Linux admin links only to an active SSH access entry.
+        # A sudo / Linux admin entry is for the owner only and has no SSH settings.
         admin_entry = create_entry_api(
             client,
             csrf,
@@ -463,46 +482,20 @@ def test_owner_api_and_ssh_settings_validation(tmp_path: Path) -> None:
             ],
             name="Admin Box",
         )
-        linked = client.patch(
+        assert admin_entry["allowed_modes"] == ["owner_only"]
+        no_settings = client.patch(
             f"/api/v1/entries/{admin_entry['id']}/ssh-settings",
             headers={CSRF: csrf},
-            json={
-                "expected_revision": admin_entry["revision"],
-                "linked_ssh_entry": ssh_entry["id"],
-            },
+            json={"expected_revision": admin_entry["revision"], "allow_sudo": True},
         )
-        assert linked.status_code == 200, linked.text
-        assert linked.json()["ssh_settings"]["linked_ssh_entry"] == "SSH Target"
-        assert linked.json()["ssh_settings"]["linked_ssh_entry_id"] == ssh_entry["id"]
-
-        not_ssh = client.patch(
-            f"/api/v1/entries/{admin_entry['id']}/ssh-settings",
+        assert no_settings.status_code == 400
+        assert no_settings.json()["error"]["code"] == "VALIDATION_ERROR"
+        agent_modes = client.patch(
+            f"/api/v1/entries/{admin_entry['id']}",
             headers={CSRF: csrf},
-            json={
-                "expected_revision": linked.json()["entry"]["revision"],
-                "linked_ssh_entry": api_entry["id"],
-            },
+            json={"expected_revision": admin_entry["revision"], "allowed_modes": ["hub"]},
         )
-        assert not_ssh.status_code == 400
-        assert not_ssh.json()["error"]["code"] == "VALIDATION_ERROR"
-        missing = client.patch(
-            f"/api/v1/entries/{admin_entry['id']}/ssh-settings",
-            headers={CSRF: csrf},
-            json={
-                "expected_revision": linked.json()["entry"]["revision"],
-                "linked_ssh_entry": "does-not-exist",
-            },
-        )
-        assert missing.status_code == 400
-        wrong_field = client.patch(
-            f"/api/v1/entries/{ssh_entry['id']}/ssh-settings",
-            headers={CSRF: csrf},
-            json={
-                "expected_revision": kept.json()["entry"]["revision"],
-                "linked_ssh_entry": ssh_entry["id"],
-            },
-        )
-        assert wrong_field.status_code == 400
+        assert agent_modes.status_code == 400, agent_modes.text
         wrong_type = client.patch(
             f"/api/v1/entries/{entry_id}/ssh-settings",
             headers={CSRF: csrf},
@@ -607,6 +600,7 @@ def test_owner_api_and_mcp_call_api_end_to_end(tmp_path: Path) -> None:
                         "search",
                         "get_entry",
                         "use_secret",
+                        "run_with_secret",
                         "call_api",
                         "ssh_run",
                         "create_entry",
@@ -624,6 +618,10 @@ def test_owner_api_and_mcp_call_api_end_to_end(tmp_path: Path) -> None:
                         "headers",
                         "body",
                     }
+                    assert (
+                        "sudo works only with a passwordless sudo rule on the server"
+                        in (by_name["ssh_run"].description or "")
+                    )
                     assert by_name["ssh_run"].input_schema["properties"].keys() == {
                         "entry",
                         "command",
@@ -768,11 +766,7 @@ def test_owner_api_and_mcp_ssh_run_end_to_end(tmp_path: Path) -> None:
                 settings = await owner.patch(
                     f"/api/v1/entries/{entry.id}/ssh-settings",
                     headers={CSRF: csrf},
-                    json={
-                        "expected_revision": revision,
-                        "allow_sudo": True,
-                        "sudo_password": CANARY,
-                    },
+                    json={"expected_revision": revision, "allow_sudo": True},
                 )
                 assert settings.status_code == 200, settings.text
                 assert CANARY not in settings.text
@@ -785,9 +779,8 @@ def test_owner_api_and_mcp_ssh_run_end_to_end(tmp_path: Path) -> None:
                 )
                 assert sudo_run.status_code == 200, sudo_run.text
                 assert CANARY not in sudo_run.text
-                sudo_cmd, sudo_stdin = calls[-1]
-                assert sudo_cmd.startswith("sudo -S -p '' -- sh -c ")
-                assert sudo_stdin == (CANARY + "\n").encode()
+                # The entry holds an old sudo_password field. It is never sent.
+                assert calls[-1] == ("sudo -n id", b"")
 
                 async with mcp_session(app, raw) as client:
                     mcp_run = await client.call_tool(
@@ -806,6 +799,7 @@ def test_owner_api_and_mcp_ssh_run_end_to_end(tmp_path: Path) -> None:
                     )
                     assert not mcp_sudo.is_error, tool_text(mcp_sudo)
                     assert CANARY not in tool_text(mcp_sudo)
+                    assert calls[-1] == ("sudo -n id", b"")
 
                 # Host key change is refused until the owner accepts the pending key.
                 server1.close()

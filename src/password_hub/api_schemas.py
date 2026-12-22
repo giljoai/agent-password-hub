@@ -53,6 +53,8 @@ class EntryCreateRequest(ApiModel):
     allowed_modes: list[Literal["hub", "fetch", "owner_only"]] | None = None
     allowed_token_ids: list[str] | None = None
     state: Literal["active", "retired"] = "active"
+    # "Ask me first": the owner allows each agent use on the website.
+    ask_first: bool | None = None
 
 
 class EntryUpdateRequest(ApiModel):
@@ -68,6 +70,7 @@ class EntryUpdateRequest(ApiModel):
     clear_allowed_token_ids: bool = False
     fields: list[FieldInput] | None = None
     remove_fields: list[str] | None = None
+    ask_first: bool | None = None
 
 
 class ExpectedRevisionRequest(ApiModel):
@@ -184,8 +187,6 @@ class ApiSettingsUpdateRequest(ApiModel):
 class SshSettingsUpdateRequest(ApiModel):
     expected_revision: int
     allow_sudo: bool | None = None
-    sudo_password: str | None = None
-    linked_ssh_entry: str | None = None
 
 
 class ApiCallRequest(ApiModel):

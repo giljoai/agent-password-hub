@@ -8,8 +8,7 @@ objects onto the owner HTTP API (`docs/api-contract.md`) and the MCP tools
 Owner API surfaces: SSH key generate/import (returns only the public key plus a
 copyable instruction), Test connection, host-key status/acceptance, per-entry API
 settings (`base_url`, `attach_mode`, header/query attachment fields, `allow_writes`),
-per-entry SSH settings (`allow_sudo`, `sudo_password`, and `linked_ssh_entry` for
-sudo/Linux admin entries), and owner-invoked `api-call`/`ssh-run` endpoints. MCP
+per-entry SSH settings (`allow_sudo`), and owner-invoked `api-call`/`ssh-run` endpoints. MCP
 `call_api(entry, field, method, path, query, headers, body)` and
 `ssh_run(entry, command, sudo, timeout_seconds)` reuse the phase 1 engines directly
 and re-check the bearer token, token scoping and `HUB_LOCKED` on every call. SSH
@@ -57,12 +56,18 @@ headers=None, body=None, token=None, source_address=None, client=None)` returns
   - A changed host key raises `HOST_KEY_CHANGED` and records the new key as pending;
     `accept_new_host_key(entry_ref)` is the owner action that pins it.
   - `sudo=true` requires the entry's `allow_sudo` plain field (default false,
-    `SUDO_NOT_ALLOWED`). If a `sudo_password` secret exists it is sent on channel
-    stdin (never in the command line) and redacted from output. The whole command
-    then runs under sudo in `sh -c`, after leftover stdin is thrown away. A sudoers
-    rule that allows only some commands does not fit this; use a passwordless rule
-    and store no password. Without a stored password,
-    `sudo -n` is used.
+    `SUDO_NOT_ALLOWED`). The hub then sends exactly `sudo -n COMMAND` and no stdin.
+    The hub stores no sudo password and sends none, so sudo works only with a
+    passwordless sudo rule on the server. Without one, sudo fails and its own
+    message comes back in `stderr` (for example `sudo: a password is required`).
+    The command is not wrapped, so a rule for one exact command still matches.
+    Only the first command runs under sudo; a pipe or redirect after it runs as
+    the login user. With **Allow sudo** the agent has every admin right the
+    server's rule gives, so keep the rule narrow. Example:
+    `username ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart myservice`.
+    An old vault can still hold a `sudo_password` field on an SSH entry. The hub
+    never reads it for sudo and never sends it; delete it on the entry page.
+  - No command gets stdin from the hub: it reads end of input at once.
   - Output is capped at `ssh_run_output_limit_bytes` (default 1 MB) with
     `\n[output truncated]`; timeout defaults to 60 s and cannot exceed the hub
     `ssh_run_timeout_seconds` limit.

@@ -44,6 +44,7 @@ from .api_deps import (
     is_loopback,
     signed_in,
 )
+from .approvals import ASK_FIRST_FIELD, needs_approval
 from .backup_job import OPEN_MODE_NOTE
 from .db import now as hub_now
 from .discovery import entry_ip_address
@@ -250,7 +251,7 @@ def _lock_note(state: HubState) -> str:
 
 def _status_line(state: HubState) -> dict[str, Any]:
     """The short truth on every signed-in page: last backup and what waits for the owner."""
-    status: dict[str, Any] = {"backup": "", "retirements": 0}
+    status: dict[str, Any] = {"backup": "", "retirements": 0, "approvals": 0}
     with contextlib.suppress(Exception):
         last_good = state.backups.info().get("last_good_at")
         if last_good:
@@ -259,6 +260,8 @@ def _status_line(state: HubState) -> dict[str, Any]:
         status["retirements"] = len(
             state.maintenance.list_retirement_requests(status="pending")
         )
+    with contextlib.suppress(Exception):
+        status["approvals"] = state.approvals.count_waiting()
     return status
 
 
@@ -1145,6 +1148,7 @@ def _entry_form_context(
     draft_token_scope: str | None = None,
     draft_who: str | None = None,
     draft_writes: bool = False,
+    draft_ask_first: bool = False,
     draft_text: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     ctx: dict[str, Any] = {
@@ -1256,6 +1260,7 @@ def _entry_form_context(
             "draft_token_ids": draft_token_ids,
             "draft_who": draft_who,
             "draft_writes": draft_writes,
+            "draft_ask_first": draft_ask_first,
             "draft_text": draft_text,
         }
     )
@@ -1498,6 +1503,8 @@ def create_entry_submit(request: Request, form: FormDep) -> Response:
             if entry_type == "api_key_or_token" and who != "none":
                 writes = "true" if form.get("allow_writes") == "1" else "false"
                 fields.append({"label": "allow_writes", "kind": "plain", "value": writes})
+        if form.get("ask_first") == "1":
+            fields.append({"label": ASK_FIRST_FIELD, "kind": "plain", "value": "true"})
         if not modes:
             raise ValidationError("Choose how the tools use this entry")
         if entry_scope and entry_scope not in {"selected_only", "all_active"}:
@@ -1549,6 +1556,7 @@ def create_entry_submit(request: Request, form: FormDep) -> Response:
             draft_token_scope=str(form.get("token_scope", "") or "") or None,
             draft_who=who if who in {"none", "all", "chosen"} else None,
             draft_writes=form.get("allow_writes") == "1",
+            draft_ask_first=form.get("ask_first") == "1",
             # Names and notes are not secret fields. Nothing from the value fields comes back.
             draft_text={
                 key: str(form.get(key, "") or "")
@@ -1575,7 +1583,6 @@ _FIELD_TITLES = {
     "port": "Port",
     "username": "User name",
     "private_key": "SSH private key",
-    "sudo_password": "Admin (sudo) password",
     "machine": "Server",
     "account": "Account",
     "password": "Password",
@@ -1592,7 +1599,7 @@ _FIELD_HINTS = {
     "base_url": "The hub sends the key to this address only. Example: https://api.example.com",
     "token": "Paste the key that the service gave you.",
     "attach_mode": "Leave it empty for the standard way: bearer. Others: basic, header, query.",
-    "machine": "The name of the SSH entry for this server.",
+    "machine": "The server this password is for.",
 }
 # The Connection card shows and changes these. The value list does not repeat them.
 _CONNECTION_FIELDS = {
@@ -1602,6 +1609,11 @@ _CONNECTION_FIELDS = {
     },
     "ssh_access": {"allow_sudo"},
 }
+
+
+def _shown_elsewhere(entry_type: str) -> set[str]:
+    """Fields with a control of their own. The lists of values do not repeat them."""
+    return _CONNECTION_FIELDS.get(entry_type, set()) | {ASK_FIRST_FIELD}
 
 
 def _field_title(label: str) -> str:
@@ -1679,11 +1691,6 @@ def _entry_detail_context(
                 "value": _decode_value(field.value) if field.kind == "plain" else None,
             }
         )
-    linked_ssh: list[dict[str, Any]] = []
-    if entry.type == "sudo_linux_admin":
-        for candidate in state.vault.list_entries():
-            if candidate.type == "ssh_access":
-                linked_ssh.append({"id": candidate.id, "name": candidate.name})
     host_key: dict[str, Any] | None = None
     if entry.type == "ssh_access":
         # Host key status is local metadata in the vault; call the engine helper directly.
@@ -1729,10 +1736,8 @@ def _entry_detail_context(
             else None,
             "entry_scope_note": _entry_scope_note(entry),
             "access_rows": _access_rows(state, entry=entry),
-            "linked_ssh": linked_ssh,
             "host_key": host_key,
             "is_ssh": entry.type == "ssh_access",
-            "is_sudo": entry.type == "sudo_linux_admin",
             "is_api": entry.type == "api_key_or_token",
             "reauth_required": state.sessions.requires_reauth(token),
             "notice": request.query_params.get("notice", ""),
@@ -1749,7 +1754,7 @@ def _entry_detail_context(
                 f
                 for f in field_views
                 if f["label"] not in {fs.label for fs in spec.fields}
-                and f["label"] not in _CONNECTION_FIELDS.get(entry.type, set())
+                and f["label"] not in _shown_elsewhere(entry.type)
             ],
             "environments": sorted(
                 {*_ENVIRONMENTS, *([entry.environment] if entry.environment else [])}
@@ -1762,6 +1767,7 @@ def _entry_detail_context(
             "attach_mode": _field_text(entry, "attach_mode") or "bearer",
             "allow_writes": _field_text(entry, "allow_writes").strip().lower()
             in {"1", "true", "yes", "on"},
+            "ask_first": needs_approval(entry),
             "ssh_host": _field_text(entry, "host") or _field_text(entry, "hostname"),
             "secret_views": [f for f in field_views if f["kind"] == "secret"],
             "value_views": [
@@ -1769,7 +1775,7 @@ def _entry_detail_context(
                 for f in field_views
                 if f["kind"] == "plain"
                 and f["value"]
-                and f["label"] not in _CONNECTION_FIELDS.get(entry.type, set())
+                and f["label"] not in _shown_elsewhere(entry.type)
             ],
             "api_host": urlsplit(_field_text(entry, "base_url")).hostname or "",
         }
@@ -1860,9 +1866,15 @@ def entry_access_submit(request: Request, entry_id: str, form: FormDep) -> Respo
         if not modes:
             raise ValidationError("Choose how the tools use this entry")
         kwargs: dict[str, Any] = {"allowed_modes": modes}
+        ask = form.get("ask_first") == "1"
+        kwargs["fields"] = (
+            [{"label": ASK_FIRST_FIELD, "kind": "plain", "value": "true" if ask else "false"}]
+            if ask or needs_approval(current)
+            else []
+        )
         if current.type == "api_key_or_token":
             writes = "true" if form.get("allow_writes") == "1" else "false"
-            kwargs["fields"] = [{"label": "allow_writes", "kind": "plain", "value": writes}]
+            kwargs["fields"].append({"label": "allow_writes", "kind": "plain", "value": writes})
         if who == "all":
             kwargs["clear_allowed_token_ids"] = True
             return kwargs
@@ -1890,7 +1902,7 @@ def entry_access_submit(request: Request, entry_id: str, form: FormDep) -> Respo
 def _detail_fields(entry: Entry) -> list[dict[str, Any]]:
     """The values the Details card can change: not secret, and not on the Connection card."""
     declared = {fs.label: fs for fs in get_type(entry.type).fields}
-    elsewhere = _CONNECTION_FIELDS.get(entry.type, set())
+    elsewhere = _shown_elsewhere(entry.type)
     return [
         {
             "label": field.label,
@@ -1930,7 +1942,7 @@ def entry_details_submit(request: Request, entry_id: str, form: FormDep) -> Resp
         declared = {fs.label for fs in get_type(current.type).fields}
         stored = {f.label for f in current.fields}
         own = {f.label for f in current.fields if f.label not in declared}
-        own -= _CONNECTION_FIELDS.get(current.type, set())
+        own -= _shown_elsewhere(current.type)
         removed = _form_values(form, "remove_fields")
         if not set(removed) <= own:
             raise ValidationError("Only a field that you added can be removed")
@@ -1944,7 +1956,7 @@ def entry_details_submit(request: Request, entry_id: str, form: FormDep) -> Resp
             if raw != field["value"]:
                 fields.append({"label": field["label"], "kind": "plain", "value": raw})
         # Connection settings have their own card; a field of the owner's own cannot set them.
-        elsewhere = _CONNECTION_FIELDS.get(current.type, set())
+        elsewhere = _shown_elsewhere(current.type)
         fields += _custom_fields_from(form, stored | declared | elsewhere)
         environment = str(form.get("environment", "")).strip()
         kwargs: dict[str, Any] = {
@@ -3118,6 +3130,96 @@ def _retirement_conflict_message(exc: HubError, *, approve: bool) -> str:
     return exc.message
 
 
+# ---- approvals ("Ask me first") --------------------------------------------
+
+# What will happen, in the owner's words. The stored tool name stays in small print.
+_APPROVAL_WORDS = {
+    "ssh_run": "Run this command on the server",
+    "call_api": "Send this request to the service",
+    "use_secret": "Make a one-time link to this secret",
+    "run_with_secret": "Run a program with this secret",
+}
+_APPROVAL_RESULTS = {
+    "allowed": "You allowed it. Not used yet.",
+    "used": "You allowed it. Used one time.",
+    "refused": "You refused it.",
+}
+_APPROVAL_ENDINGS = {
+    "no_answer": "Ended without your answer.",
+    "not_used": "You allowed it. It ended unused.",
+    "token": "Ended, because the tool was stopped or its token ended.",
+    "entry": "Ended, because the entry changed.",
+}
+
+
+def _approval_view(item: Any) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "tool": item.tool,
+        "what": _APPROVAL_WORDS.get(item.tool, "Use this entry"),
+        "entry_id": item.entry_id,
+        "entry_name": item.entry_name,
+        "token_name": item.token_name or "unknown tool",
+        "source_ip": item.source_ip,
+        "summary": item.summary,
+        "status": item.status,
+        "created_at": item.created_at,
+        "result": _APPROVAL_ENDINGS.get(item.ended_reason or "", "Ended.")
+        if item.status == "ended"
+        else _APPROVAL_RESULTS.get(item.status, ""),
+    }
+
+
+def _approvals_page(
+    request: Request, state: HubState, csrf: str, *, error: str | None = None, code: int = 200
+) -> Response:
+    ctx = _common_context(request, title="Approvals", csrf=csrf, active="approvals")
+    ctx.update(
+        {
+            "waiting": [_approval_view(item) for item in state.approvals.waiting()],
+            "recent": [_approval_view(item) for item in state.approvals.recent()],
+            "error": error,
+            "no_expand_all": True,
+        }
+    )
+    return _render("approvals.html", ctx, status_code=code)
+
+
+@router.get("/approvals")
+def approvals_page(request: Request) -> Response:
+    session = _session(request)
+    if session is None:
+        return _redirect("/sign-in")
+    state, _token, csrf = session
+    return _approvals_page(request, state, csrf)
+
+
+@router.post("/approvals/{approval_id}/allow")
+def allow_approval_submit(request: Request, approval_id: str, form: FormDep) -> Response:
+    return _decide_approval(request, approval_id, form, allow=True)
+
+
+@router.post("/approvals/{approval_id}/refuse")
+def refuse_approval_submit(request: Request, approval_id: str, form: FormDep) -> Response:
+    return _decide_approval(request, approval_id, form, allow=False)
+
+
+def _decide_approval(request: Request, request_id: str, form: Any, *, allow: bool) -> Response:
+    session = _session(request)
+    if session is None:
+        return _redirect("/sign-in")
+    state, token, csrf = session
+    try:
+        _check_form_csrf(request, state, token, form)
+        state.approvals.decide(request_id, allow=allow)
+    except NotFoundError as exc:
+        return _error_page(request, exc.message, 404)
+    except HubError as exc:
+        code = {"CONFLICT": 409, "CSRF_FAILED": 403}.get(exc.code) or _status(exc)
+        return _approvals_page(request, state, csrf, error=exc.message, code=code)
+    return _redirect(f"/approvals?notice={'allowed_once' if allow else 'refused'}")
+
+
 # ---- activity ------------------------------------------------------------
 
 _USER_ACTIVITY_FILTERS: list[tuple[str, str, tuple[str, ...]]] = [
@@ -3140,6 +3242,17 @@ _USER_ACTIVITY_FILTERS: list[tuple[str, str, tuple[str, ...]]] = [
         "retirement",
         "Retirement requests",
         ("retirement_requested", "retirement_approved", "retirement_rejected"),
+    ),
+    (
+        "approvals",
+        "Ask me first",
+        (
+            "approval_requested",
+            "approval_allowed",
+            "approval_refused",
+            "approval_used",
+            "approval_ended",
+        ),
     ),
     (
         "tokens",
@@ -3210,9 +3323,17 @@ _ACTIVITY_WORDS = {
     "retirement_requested": "A tool asked to retire the entry",
     "retirement_approved": "You retired the entry on request",
     "retirement_rejected": "You kept the entry",
+    "approval_requested": "A tool asked you to allow a use",
+    "approval_allowed": "You allowed a use one time",
+    "approval_refused": "You refused a use",
+    "approval_used": "A tool used what you allowed",
+    "approval_ended": "A request to you ended unused",
 }
 # Stoplight: green done, orange needs a look, red refused. A permission turned off is quiet.
-_NEEDS_A_LOOK = {"link_refused", "token_expired", "deposit_refused", "retirement_requested"}
+_NEEDS_A_LOOK = {
+    "link_refused", "token_expired", "deposit_refused", "retirement_requested",
+    "approval_requested",
+}
 _PAGE_ROWS = (25, 50, 100)
 
 

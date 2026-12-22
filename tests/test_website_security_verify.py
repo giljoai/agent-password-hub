@@ -415,20 +415,39 @@ def test_ssh_and_api_pages_wire_real_endpoints_and_render_no_secrets(
             "field__ssh_access__host": "host.example.test",
             "field__ssh_access__username": "deploy",
             "field__ssh_access__private_key": KEY_CANARY,
-            "field__ssh_access__sudo_password": SUDO_CANARY,
             "modes": "hub",
         },
         follow_redirects=False,
     )
     assert ssh.status_code == 303
     ssh_id = re.search(r"/entries/([0-9a-f-]+)", ssh.headers["location"]).group(1)  # type: ignore[union-attr]
+    # An old vault can still hold a sudo_password field on an SSH entry.
+    vault = app.state.hub.vault
+    old = vault.update_entry(
+        ssh_id,
+        expected_revision=vault.get_entry(ssh_id).revision,
+        fields=[{"label": "sudo_password", "kind": "secret", "value": SUDO_CANARY}],
+    )
 
     detail = client.get(f"/entries/{ssh_id}?change=connection")
     assert detail.status_code == 200
     assert KEY_CANARY not in detail.text
     assert "VERIFYKEYCANARY" not in detail.text
     assert SUDO_CANARY not in detail.text
-    assert 'type="password"' in detail.text
+    # The page has no place to type a sudo password and says why.
+    assert 'name="sudo_password"' not in detail.text
+    assert "The hub stores no sudo password." in detail.text
+    assert "Works only with a passwordless sudo rule on the server." in detail.text
+    assert "Allow sudo gives agents every admin right that rule allows." in detail.text
+    assert "NOPASSWD: /usr/bin/systemctl restart myservice" in detail.text
+    # The old field is one more secret of the entry: named, never shown.
+    plain_page = client.get(f"/entries/{ssh_id}")
+    assert "Sudo password" in plain_page.text
+    assert SUDO_CANARY not in plain_page.text
+    # You can remove it under Details, like a field that you added.
+    details = client.get(f"/entries/{ssh_id}?change=details")
+    assert 'name="remove_fields" value="sudo_password"' in details.text
+    assert SUDO_CANARY not in details.text
     assert detail.text.count("ssh-settings") >= 1
     assert f"/api/v1/entries/{ssh_id}/ssh-run" in detail.text
     assert f"/api/v1/entries/{ssh_id}/ssh-settings" in detail.text
@@ -457,7 +476,7 @@ def test_ssh_and_api_pages_wire_real_endpoints_and_render_no_secrets(
     gen = client.post(
         f"/api/v1/entries/{ssh_id}/ssh/generate-key",
         headers={CSRF: csrf},
-        json={"expected_revision": 1},
+        json={"expected_revision": old.revision},
     )
     assert gen.status_code == 200, gen.text
     assert "ssh-ed25519" in gen.json()["public_key"]

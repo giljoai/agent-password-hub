@@ -92,8 +92,8 @@ The agent never saw the password. The hub's Activity page shows each use.
     <td width="33%" valign="top">
       <h3>Use</h3>
       The hub makes the API call or runs the SSH command itself. Or, if
-      you allow it, a one-time link gives the real value to the agent's
-      computer.
+      you allow it, the agent runs a program with the secret in it. The
+      secret stays out of the chat.
     </td>
   </tr>
 </table>
@@ -181,6 +181,7 @@ README repeats only the install prompt above.
 |---|---|
 | **One encrypted vault** | SQLCipher database with a random 256-bit key, unlocked by your password or your recovery key |
 | **Per-entry rules** | `hub` (the hub does the work), `fetch` (a one-time link that gives out the real value) or `owner_only` (hidden) |
+| **Ask me first** | A switch per entry: you allow each agent use on the website |
 | **Per-tool access** | Each connected tool sees only the entries you allow |
 | **Quiet by default** | No outbound traffic unless an agent or you ask for a stored host |
 | **Owner website** | Sign in, add entries, connect tools, see activity, back up and restore |
@@ -197,13 +198,17 @@ a compromised computer, or someone who gets your password, recovery key or
 opt-in key file.
 
 - **Through the hub** is the safest way: the hub uses the secret for the agent.
-- **A one-time link gives out the real secret.** The agent can read it. Links are
-  on by default for API keys, databases, file credentials and "other" entries.
-  Turn them off per entry if you do not need them.
+- **A one-time link gives the real secret to a program on the agent's computer.**
+  It stays out of the chat, but the agent can read it there. Links are on by
+  default for API keys, databases, file credentials and "other" entries. Turn
+  them off per entry if you do not need them.
+- **Ask me first** is a switch per entry. With it on, you allow each agent use on
+  the hub website before the hub does it. It is off by default.
 - **An agent with SSH access can run any command that login allows.** Give it a
   login with few rights.
-- **Allow sudo means full control of that server.** Such an agent can also find
-  ways to catch the sudo password there. Sudo is off by default.
+- **The hub stores no sudo password.** Allow sudo works only with a passwordless
+  sudo rule that you set on the server, and it gives the agent every admin right
+  of that rule. Keep the rule narrow. Sudo is off by default.
 
 Lose both the password and the recovery key, and the data is gone.
 Full model: [SECURITY.md](SECURITY.md).

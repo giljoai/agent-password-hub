@@ -132,6 +132,7 @@ def test_real_mcp_client_tools_instructions_and_schemas(tmp_path: Path) -> None:
                     "search",
                     "get_entry",
                     "use_secret",
+                    "run_with_secret",
                     "call_api",
                     "ssh_run",
                     "create_entry",
@@ -147,6 +148,12 @@ def test_real_mcp_client_tools_instructions_and_schemas(tmp_path: Path) -> None:
                     "field",
                     "shell",
                 }
+                run_schema = by_name["run_with_secret"].input_schema
+                assert run_schema["properties"].keys() == {"entry", "command", "shell", "env"}
+                assert sorted(run_schema["required"]) == ["command", "entry", "shell"]
+                assert (by_name["run_with_secret"].meta or {}).get(
+                    "contract_version"
+                ) == "2026-12-run-with-secret-1"
 
                 searched = await client.call_tool("search", {"query": "example api"})
                 assert not searched.is_error

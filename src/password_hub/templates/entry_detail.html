@@ -72,7 +72,7 @@
 <section class="fact-card" id="access" aria-labelledby="access-title">
   <div class="fact-head">
     <div><h2 id="access-title">Who can use it</h2>
-      <p class="fact-line">{{ who_pill(access.who) }}{% if access.who.kind != 'none' %} {{ 'through the hub' if access.hub }}{{ ' · ' if access.hub and access.fetch }}{{ 'with a one-time link' if access.fetch }}{% if is_api %} · {{ 'can make changes' if allow_writes else 'read only' }}{% endif %}{% elif access.owner_type %} This type is for you only.{% endif %}</p></div>
+      <p class="fact-line">{{ who_pill(access.who) }}{% if access.who.kind != 'none' %} {{ 'through the hub' if access.hub }}{{ ' · ' if access.hub and access.fetch }}{{ 'with a one-time link' if access.fetch }}{% if is_api %} · {{ 'can make changes' if allow_writes else 'read only' }}{% endif %}{% if ask_first %} · asks you first{% endif %}{% elif access.owner_type %} This type is for you only.{% endif %}</p></div>
     {% if active and not access.owner_type and change != 'access' %}<a class="btn btn-secondary" href="/entries/{{ entry.id }}?change=access#access">Change</a>{% endif %}
   </div>
   <details class="real-access" id="disc-entry-effective-access"><summary>Check the real access for every tool</summary>
@@ -99,6 +99,7 @@
     <h3 class="fact-sub">How they use it</h3>
     <label class="choice"><input type="checkbox" name="modes" value="hub" {% if access.hub or access.choice == 'none' %}checked{% endif %}><span><strong>Through the hub</strong><small>The hub does the work. The agent never sees the secret. Safest.</small></span></label>
     <label class="choice"><input type="checkbox" name="modes" value="fetch" {% if access.fetch %}checked{% endif %}><span><strong>With a one-time link</strong><small>The agent gets the real secret one time, for a program that needs it. Leave this off if the hub can do the work.</small></span></label>
+    <label class="choice"><input type="checkbox" name="ask_first" value="1" {% if ask_first %}checked{% endif %}><span><strong>Ask me first</strong><small>You allow each use on the website before the hub does it.</small></span></label>
     {% if is_api %}<label class="choice"><input type="checkbox" name="allow_writes" value="1" {% if allow_writes %}checked{% endif %}><span><strong>Let agents make changes</strong><small>Off: read only. On: agents can also create, change and delete at this service through the hub.</small></span></label>{% endif %}
     <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a></div>
   </form>
@@ -150,12 +151,12 @@
   {% endif %}
 </section>
 
-{% if is_api or is_ssh or is_sudo %}
+{% if is_api or is_ssh %}
 <section class="fact-card" id="connection" aria-labelledby="connection-title">
   <div class="fact-head">
     <div><h2 id="connection-title">{{ "Where the key works" if is_api else "Connection" }}</h2>
-      <p class="fact-line">{% if is_api %}{% if api_host %}The hub sends this key to <span class="mono">{{ api_host }}</span> only.{% else %}No address yet. The hub cannot use this key until you add one.{% endif %}{% elif is_ssh %}{{ 'The server is checked. The hub knows its key.' if host_key and host_key.pinned else 'The server is not checked yet. Open this to test the connection.' }}{% else %}The SSH entry this admin password belongs to.{% endif %}</p></div>
-    {% if active and change != 'connection' %}<a class="btn btn-secondary" href="/entries/{{ entry.id }}?change=connection#connection">{{ 'Change' if is_api or is_sudo else 'Open' }}</a>{% endif %}
+      <p class="fact-line">{% if is_api %}{% if api_host %}The hub sends this key to <span class="mono">{{ api_host }}</span> only.{% else %}No address yet. The hub cannot use this key until you add one.{% endif %}{% elif is_ssh %}{{ 'The server is checked. The hub knows its key.' if host_key and host_key.pinned else 'The server is not checked yet. Open this to test the connection.' }}{% endif %}</p></div>
+    {% if active and change != 'connection' %}<a class="btn btn-secondary" href="/entries/{{ entry.id }}?change=connection#connection">{{ 'Change' if is_api else 'Open' }}</a>{% endif %}
   </div>
   {% if change == 'connection' %}
   <div class="fact-body connection-body">
@@ -256,17 +257,14 @@
   {% endfor %}
   {% endcall %}
   {% endif %}
-  {% call disclosures.disclosure("disc-ssh-settings", "SSH operation settings", persist=True, summary="Sudo allowance and the sudo password") %}
+  {% call disclosures.disclosure("disc-ssh-settings", "SSH operation settings", persist=True, summary="Allow sudo for agents") %}
   <form method="post" class="form-stack api-form" data-api-endpoint="/api/v1/entries/{{ entry.id }}/ssh-settings" data-api-method="PATCH" data-reload="true">
     <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
     {% set sudo_value = (fields|selectattr('label','equalto','allow_sudo')|selectattr('kind','equalto','plain')|map(attribute='value')|list|first) or '' %}
     <label class="checkbox"><input type="checkbox" name="allow_sudo" data-type="bool" {% if sudo_value|trim|lower in ['1', 'true', 'yes', 'on'] %}checked{% endif %}> Allow sudo</label>
-    <p class="hint">Allow sudo gives agents full control of this server. A narrow passwordless sudo rule on the server is safer.</p>
-    <div class="field">
-      <label for="ssh-sudo-password">Sudo password</label>
-      <input id="ssh-sudo-password" type="password" name="sudo_password" autocomplete="new-password">
-      <p class="hint">Leave blank to keep the current sudo password. Use one that you use nowhere else.</p>
-    </div>
+    <p class="hint">Works only with a passwordless sudo rule on the server. The hub stores no sudo password.</p>
+    <p class="hint">Allow sudo gives agents every admin right that rule allows. Keep the rule narrow.</p>
+    <p class="hint">Example rule: <code>username ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart myservice</code></p>
     <button type="submit" class="btn btn-primary">Save SSH settings</button>
   </form>
   {% endcall %}
@@ -279,22 +277,6 @@
     <pre class="mono-value" id="ssh-run-output" aria-live="polite"></pre>
   </form>
   {% endcall %}
-{% endif %}
-  {% if is_sudo %}
-  <p class="guidance">{{ spec.guidance }}</p>
-  <form method="post" class="form-stack api-form" data-api-endpoint="/api/v1/entries/{{ entry.id }}/ssh-settings" data-api-method="PATCH" data-reload="true">
-    <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
-    <div class="field">
-      <label for="linked-ssh-entry">Linked SSH access entry</label>
-      <select id="linked-ssh-entry" name="linked_ssh_entry" required>
-        <option value="">Choose an active SSH access entry</option>
-        {% for candidate in linked_ssh %}
-        <option value="{{ candidate.name }}" {% if (entry.fields|selectattr('label','equalto','machine')|map(attribute='value')|list|first) == candidate.name %}selected{% endif %}>{{ candidate.name }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    <button type="submit" class="btn btn-primary">Save link</button>
-  </form>
 {% endif %}
   <div class="button-row"><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Done</a></div>
   </div>

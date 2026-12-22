@@ -594,7 +594,7 @@ docker compose --env-file .env -f docker-compose.yml down
 
 This removes only the container and network for that project. Remove the image
 only if no other installation uses it:
-`docker image rm giljo-agent-password-hub:1.0.0rc2`. Remove the hub's verified
+`docker image rm giljo-agent-password-hub:1.0.0rc3`. Remove the hub's verified
 CA from each station with the matching scoped or per-OS command in
 [section 3](#scoped-cleanup-vs-per-os-ca-removal), and keep downloaded backups,
 the recovery key and deployment files private.
@@ -638,10 +638,10 @@ intact.
 Container smoke (when Docker is available):
 
 ```bash
-docker build -t giljo-agent-password-hub:1.0.0rc2 .
+docker build -t giljo-agent-password-hub:1.0.0rc3 .
 docker run -d --name gph-smoke -p 127.0.0.1:18443:8443 \
   -v gph-smoke-data:/data -v gph-smoke-key:/keyfile \
-  giljo-agent-password-hub:1.0.0rc2
+  giljo-agent-password-hub:1.0.0rc3
 # wait for startup, then check locked health over verified TLS:
 docker cp gph-smoke:/data/tls/ca.crt ./gph-ca.crt
 curl --cacert ./gph-ca.crt https://127.0.0.1:18443/healthz
@@ -660,8 +660,8 @@ the clients and installation workflows that have not been exercised.
   respective licences.
 - In-image checksums: verify the image's listed notices and entrypoint with
   `docker run --rm --network none --entrypoint sha256sum <image> -c /app/SHA256SUMS`.
-- Local candidate set: `giljo-agent-password-hub-1.0.0rc2-source.tar.gz`,
-  `giljo-agent-password-hub-1.0.0rc2-local-candidate-docker-archive.tar`,
+- Local candidate set: `giljo-agent-password-hub-1.0.0rc3-source.tar.gz`,
+  `giljo-agent-password-hub-1.0.0rc3-local-candidate-docker-archive.tar`,
   and `candidate-SHA256SUMS`. Verify in the directory holding all three
   before extracting or loading:
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .api_call import ApiCallEngine
+from .approvals import ApprovalService
 from .backup import delete_old_restore_files
 from .backup_job import BackupJob
 from .errors import (
@@ -128,6 +129,7 @@ class HubState:
         )
         self.api_call = ApiCallEngine(self.vault, self.settings)
         self.ssh_ops = SshEngine(self.vault, self.settings)
+        self.approvals = ApprovalService(self.vault)
         from .maintenance import MaintenanceService
 
         self.maintenance = MaintenanceService(

@@ -240,7 +240,7 @@ def test_legacy_restore_preserves_scopes_grants_and_mcp_decisions(tmp_path: Path
     app = create_full_app(vault=restored, config=_app_config(target))
     try:
         after = snapshot_scope_and_grant_rows(target, fixture.db_key)
-        assert after == {**before, "schema_version": 8}
+        assert after == {**before, "schema_version": 9}
         tokens = {token.id: token for token in restored.list_tokens()}
         for token_key, token_id in fixture.token_ids.items():
             token = tokens[token_id]
@@ -1377,7 +1377,7 @@ def test_verify_backup_accepts_current_and_legacy_and_rejects_wrong_keys(
     result = verify_backup(data, password=PASSWORD)
     assert result["verified"] is True
     assert result["outer_metadata_authenticated"] is True
-    assert result["schema_version"] == 8
+    assert result["schema_version"] == 9
     assert isinstance(result["tables"], dict) and "entries" in result["tables"]
     assert result["tables"]["entries"] >= 1
     by_recovery = verify_backup(data, recovery_key=current["recovery"])
@@ -1597,15 +1597,15 @@ def test_restore_rejects_malformed_header_schema_and_relational_payloads(
 
     # Invalid authenticated schema versions and outer/payload mismatch.
     newer_doc = json.loads(json.dumps(doc))
-    newer_doc["schema_version"] = 9
+    newer_doc["schema_version"] = 10
     newer_payload = json.loads(json.dumps(payload))
-    newer_payload["schema_version"] = 9
+    newer_payload["schema_version"] = 10
     # Recompute the outer digest for a self-consistent newer header.
     if "outer_digest" in payload:
         meta = {
             "format": newer_doc["format"],
             "version": newer_doc["version"],
-            "schema_version": 9,
+            "schema_version": 10,
             "envelopes": newer_doc["envelopes"],
         }
         newer_payload["outer_digest"] = hashlib.sha256(
@@ -2058,7 +2058,7 @@ def test_cli_verify_tty_password_recovery_legacy_and_secret_hygiene(
         replies=[(r"Backup password \(leave blank to use recovery key\):", PASSWORD)],
     )
     assert code == 0, output
-    assert "Backup verified" in output and "schema version 8" in output and "integrity ok" in output
+    assert "Backup verified" in output and "schema version 9" in output and "integrity ok" in output
     assert PASSWORD not in output and ENTRY_SECRET not in output
     assert current["raw_token"] not in output
     assert hashlib.sha256(backup_path.read_bytes()).hexdigest() == digest_before
@@ -2078,7 +2078,7 @@ def test_cli_verify_tty_password_recovery_legacy_and_secret_hygiene(
         ],
     )
     assert code == 0, output
-    assert "Backup verified" in output and "schema version 8" in output
+    assert "Backup verified" in output and "schema version 9" in output
     assert current["recovery"] not in output and PASSWORD not in output
     assert ENTRY_SECRET not in output
 

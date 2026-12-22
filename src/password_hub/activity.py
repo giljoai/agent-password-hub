@@ -48,6 +48,12 @@ ACTIONS = {
     "retirement_requested",
     "retirement_approved",
     "retirement_rejected",
+    # "Ask me first": identifiers and the outcome only, never the command or request
+    "approval_requested",
+    "approval_allowed",
+    "approval_refused",
+    "approval_used",
+    "approval_ended",
 }
 
 

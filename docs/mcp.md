@@ -47,10 +47,11 @@ return a clear `HUB_LOCKED` tool error. There is no OAuth server.
 Sent at initialization from the owner-editable settings text
 (`SettingsService.get_server_instructions()`); the default text tells agents
 to search the hub before asking the owner for any password, key or token, to
-prefer `call_api` and `ssh_run` so the secret never leaves the hub, and to use
-`use_secret` only when a tool on the machine needs the value:
+prefer `call_api` and `ssh_run` so the secret never leaves the hub, to use
+`run_with_secret` to run a program on the machine with a secret, and to use
+`use_secret` only when a program needs the value on stdin or as a file:
 
-> This is Giljo Agent Password HUB (APH), the owner's credential hub. Before asking the owner for any password, key or token, search here. Prefer `call_api` and `ssh_run` so the secret never leaves the hub. Use `use_secret` only when a tool on this machine needs the value. Run the returned command as given. Never print, echo, log or save a fetched value, never write it to a file unless the returned command does so, and never repeat it in a message.
+> This is Giljo Agent Password HUB (APH), the owner's credential hub. Before asking the owner for any password, key or token, search here. Prefer `call_api` and `ssh_run` so the secret never leaves the hub. To run a program on this machine with a secret, use `run_with_secret`. Use `use_secret` only when a program needs the value on stdin or as a file. Run the returned command as given. Never print, echo, log or save a fetched value, never write it to a file unless the returned command does so, and never repeat it in a message.
 
 ## Tools
 
@@ -58,9 +59,9 @@ Owner-only entries are hidden by default. The owner's Settings toggle can enable
 discovery of their metadata and plain values within reciprocal scope. It never
 permits operations, fetch or maintenance on those entries.
 
-Nine tools are exposed: `create_entry`, `update_entry_metadata`, `rotate_secret`,
-`request_retirement`, `search`, `get_entry`, `use_secret`, `call_api` and
-`ssh_run`. No tool returns a secret value, and there is no `get_secret`, export or
+Ten tools are exposed: `create_entry`, `update_entry_metadata`, `rotate_secret`,
+`request_retirement`, `search`, `get_entry`, `use_secret`, `run_with_secret`,
+`call_api` and `ssh_run`. No tool returns a secret value, and there is no `get_secret`, export or
 reveal tool. Every tool call re-verifies the bearer token, applies token entry
 limits, entry `allowed_token_ids`, active and hub-mode checks, and returns
 `HUB_LOCKED` as a tool error while the vault is locked, and `DB_BUSY` while another
@@ -113,7 +114,8 @@ Input schema:
 
 Result (JSON text): `id`, `name`, `aliases`, `type`, `type_display_name`,
 `description`, `usage_notes`, `environment`, `allowed_modes`, `fields` (label,
-kind, description; plain fields include `value`, secret fields never do), and
+kind, description; plain fields include `value`, secret fields never do),
+`ask_first` (true if the owner must allow each use, see "Ask me first" below) and
 `how_to_use` guidance.
 
 ### `use_secret(entry, field, shell)`
@@ -142,6 +144,70 @@ Input schema:
 Result (JSON text): `entry`, `field`, `shell`, `command` (ready-to-run template
 with the `https://<hub>/t/<token>` link substituted), `expires_at`,
 `lifetime_seconds`, and `handling_rules`. It contains no secret value.
+
+### `run_with_secret(entry, command, shell, env)`
+
+Runs a program on the agent's machine with secrets of a fetch-enabled, active entry
+that is not `owner_only`. The agent gives its own command line as `command`. The hub
+returns one ready-to-run line. The access rules, the links, their binding and their
+lifetime are the same as for `use_secret`.
+
+- `shell` is `bash` or `powershell` (the PowerShell line uses `curl.exe`).
+- `env` maps each variable name to a field label, for example
+  `{"PGPASSWORD": "password"}`. Without `env`, every secret field is set, and each name
+  is the label in upper case with `_` for every character that is not a letter or a
+  digit. The call is refused if that gives a name that starts with a digit, or the same
+  name twice. Pass `env` then.
+- A name must match `[A-Za-z_][A-Za-z0-9_]*`, have at most 64 characters, not start
+  with `_aph_`, and not be a read-only variable of bash (`UID`, `EUID`, `PPID`,
+  `BASHOPTS`, `SHELLOPTS`, `BASH_VERSINFO`). At most 16 names. For PowerShell, two names
+  that differ only in case are refused.
+- `command` must not be empty, must not contain a NUL character and has at most
+  8000 characters.
+
+Everything is checked before the first link is made. The hub makes one one-time link
+for each variable.
+
+What the returned line does:
+
+- It fetches each value with `curl -fsS` (TLS is verified, no insecure flag) and sets
+  it only in the environment of the agent's command. It prints no value and writes
+  none to disk.
+- If a fetch fails (a used or expired link answers HTTP 410) or a value is empty, it
+  stops and does not run the command. The bash line ends with exit code 97. The
+  PowerShell line throws an error. Call the tool again for new links.
+- bash: the line is a subshell that runs `bash -c '<command>'`, so the command text
+  is passed unchanged, nothing stays in the calling shell, and the line ends with the
+  command's exit code. The line also runs in `sh`; it still needs `bash` for the command.
+- PowerShell: the command runs as a script block in the same session. The line keeps
+  the old value of each variable and puts it back when the command ends, also after an
+  error. `$LASTEXITCODE` is the program's exit code. The line does not call `exit`.
+- A variable cannot hold a NUL character, and trailing line ends of a value are
+  removed. For a key file or other binary value, use `use_secret`.
+
+The value is in the environment of the program. A program can print its environment,
+and so can its child programs. The tool keeps the value out of the chat. It does not
+keep the value from the machine that runs the line.
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "entry": {"title": "Entry", "type": "string"},
+    "command": {"title": "Command", "type": "string"},
+    "shell": {"title": "Shell", "type": "string"},
+    "env": {"anyOf": [{"additionalProperties": {"type": "string"}, "type": "object"}, {"type": "null"}], "default": null, "title": "Env"}
+  },
+  "required": ["entry", "command", "shell"]
+}
+```
+
+Result (JSON text): `entry`, `shell`, `command` (the ready-to-run line with a
+`https://<hub>/t/<token>` link for each variable), `env_names`, `expires_at` (the
+earliest end of a link), `lifetime_seconds` and `handling_rules`. It contains no
+secret value. Tool metadata: `contract_version` `2026-12-run-with-secret-1`.
 
 ### `call_api(entry, field, method, path, query, headers, body)`
 
@@ -190,10 +256,13 @@ Input schema:
 ### `ssh_run(entry, command, sudo, timeout_seconds)`
 
 Hub-side SSH command using the stored key and pinned host key. One command per
-call; `sudo=true` requires `allow_sudo` and supplies a stored sudo password on
-stdin. With a stored sudo password the whole command, also pipes and redirects, runs
-as root in `sh`, so do not start it with sudo options. For another user, write
-`sudo -u NAME COMMAND` inside the command. Output is capped and entry secrets are redacted. Defaults: `sudo=false`,
+call; `sudo=true` requires `allow_sudo` and runs `sudo -n COMMAND`. The hub stores
+no sudo password and sends none, so sudo works only with a passwordless sudo rule
+on the server. Without one the result carries sudo's own message in `stderr` (for
+example `sudo: a password is required`) and a non-zero `exit_code`. Only the first
+command runs under sudo; a pipe or redirect after it runs as the login user. With
+`allow_sudo` the agent has every admin right the server's rule gives. No command
+gets stdin. Output is capped and entry secrets are redacted. Defaults: `sudo=false`,
 `timeout_seconds=null` (hub default 60 s, capped at the hub maximum). Result (JSON
 text): `{"exit_code", "stdout", "stderr", "truncated"}`.
 
@@ -211,6 +280,37 @@ Input schema:
   "required": ["entry", "command"]
 }
 ```
+
+## Ask me first (owner approval)
+
+The owner can turn on "Ask me first" for an entry. `get_entry` then returns
+`"ask_first": true`. For such an entry `call_api`, `ssh_run` and `use_secret` do
+nothing until the owner allows that exact call on the hub website. The hub checks
+this after the normal access checks and before it connects anywhere or makes a link.
+
+| Error code | Meaning | What the agent should do |
+|---|---|---|
+| `APPROVAL_REQUIRED` | The owner did not allow this call yet. Nothing was sent and no link was made. The request now waits on the owner's Approvals page | Tell the owner what you want to do and ask for the yes. Then send the same call again, with the same arguments |
+| `APPROVAL_REFUSED` | The owner refused this call. The same call stays refused for 10 minutes | Stop. Ask the owner what to do |
+| `APPROVAL_LIMIT` | 20 requests of this token already wait | Wait until the owner decides them, or until they end |
+
+Rules:
+
+- An approval is for one call. It covers the tool, the entry, the token and every
+  argument that changes what happens: for `ssh_run` the `command` and `sudo`, for
+  `call_api` the `field`, `method`, `path`, `query`, `headers` and `body`, for
+  `use_secret` the `field` and `shell`. `timeout_seconds` is not part of it. A call
+  with any other value is a new request.
+- An approval works one time. The next identical call needs a new one.
+- A request waits 10 minutes for the owner. After the yes, the agent has 5 minutes to
+  send the call again.
+- A request or approval ends when the token is revoked or ends, when the entry is
+  retired, and when the owner changes the entry.
+- The owner sees the tool name, the entry, the token name, the source address and a
+  short text: the command, the method and path with the query, the header names, the
+  body size and the start of the body, or the field label. Known secret values of the entry are replaced in
+  that text. Do not put a secret into a command or a path.
+- The owner's own runs on the website and in the owner API are never held.
 
 ## One-time fetch endpoint
 

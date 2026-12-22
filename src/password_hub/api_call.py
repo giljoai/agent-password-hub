@@ -12,10 +12,11 @@ import asyncio
 import base64
 import json
 from typing import Any
-from urllib.parse import quote, quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
 import httpx
 
+from .approvals import require_approval
 from .errors import (
     HeaderOverrideRefusedError,
     HostMismatchError,
@@ -83,6 +84,19 @@ def _effective_port(port: int | None, scheme: str) -> int:
     return 443 if scheme == "https" else 80
 
 
+# How much of a request body the owner sees before allowing an "Ask me first" call.
+_BODY_SHOWN = 1500
+
+
+def _body_for_owner(sent_body: bytes) -> str:
+    """The size and the start of the body, as text. The approval itself covers every byte."""
+    if not sent_body:
+        return "No body"
+    text = sent_body.decode("utf-8", errors="replace")
+    shown = text[:_BODY_SHOWN] + (" [cut]" if len(text) > _BODY_SHOWN else "")
+    return f"Body ({len(sent_body)} bytes):\n{shown}"
+
+
 class ApiCallEngine:
     """Entry-scoped hub-side HTTP caller. Public methods are safe to wire from MCP."""
 
@@ -147,6 +161,7 @@ class ApiCallEngine:
                 limit=limit,
                 token=token,
                 workers=workers,
+                source_address=source_address,
             )
         except asyncio.CancelledError:
             with action.recording_cancelled():
@@ -159,6 +174,9 @@ class ApiCallEngine:
                 "WRITES_NOT_ALLOWED",
                 "HEADER_OVERRIDE_REFUSED",
                 "HUB_MODE_NOT_ALLOWED",
+                "APPROVAL_REQUIRED",
+                "APPROVAL_REFUSED",
+                "APPROVAL_LIMIT",
             } else "error"
             with action.recording():
                 await workers.finish(
@@ -231,6 +249,7 @@ class ApiCallEngine:
         limit: int,
         token: AgentToken | None,
         workers: Workers,
+        source_address: str | None = None,
     ) -> dict[str, Any]:
         if body is not None and not isinstance(body, (str, bytes, dict, list)):
             raise ValidationError("Body must be text, a JSON object or a JSON array")
@@ -345,6 +364,45 @@ class ApiCallEngine:
                 redaction_values.append(quote(candidate, safe=""))
                 redaction_values.append(quote_plus(candidate))
         secrets = [value for value in redaction_values if value]
+
+        # "Ask me first": after every check of the request, before anything is sent.
+        if token is not None:
+            asked_query = {
+                key: value
+                for key, value in params.items()
+                if not credential_query_name or key != credential_query_name
+            }
+            sent_body = request_body.encode("utf-8") if isinstance(request_body, str) else (
+                request_body or b""
+            )
+            await workers.finish(
+                require_approval,
+                self._vault,
+                token=token,
+                entry=entry,
+                tool="call_api",
+                params={
+                    "field": field_label,
+                    "method": method_upper,
+                    "path": raw_path,
+                    "query": query or {},
+                    "headers": headers or {},
+                    "body": body,
+                },
+                summary="\n".join(
+                    [
+                        f"{method_upper} {clean_path}"
+                        + (f"?{urlencode(asked_query)}" if asked_query else ""),
+                        *(
+                            ["Headers: " + ", ".join(sorted(headers))]
+                            if headers
+                            else []
+                        ),
+                        _body_for_owner(sent_body),
+                    ]
+                ),
+                source_address=source_address,
+            )
 
         own_client = client is None
         if client is None:

@@ -42,13 +42,7 @@ async def run(port: int, authorized_key: asyncssh.SSHKey | None) -> None:
         async def handle() -> None:
             cmd = process.command
             command = cmd.decode() if isinstance(cmd, bytes) else str(cmd)
-            data = ""
-            if process.stdin is not None and command.startswith("sudo -S"):
-                raw = await process.stdin.read()
-                data = raw.decode() if isinstance(raw, bytes) else str(raw)
-            process.stdout.write(
-                f"{SYNTHETIC_CANARY}|cmd={command}|stdin={data.strip()}\n"
-            )
+            process.stdout.write(f"{SYNTHETIC_CANARY}|cmd={command}\n")
             process.stderr.write("")
             process.exit(0)
 

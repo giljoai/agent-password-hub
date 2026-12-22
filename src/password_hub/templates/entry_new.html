@@ -162,6 +162,7 @@
         <h3 class="fact-sub">How they use it</h3>
         <label class="choice"><input type="checkbox" name="modes" value="hub" data-mode="hub" {% if 'hub' in checked_modes %}checked{% endif %}><span><strong>Through the hub</strong><small>The hub does the work. The agent never sees the secret. Safest.</small></span></label>
         <label class="choice"><input type="checkbox" name="modes" value="fetch" data-mode="fetch" {% if 'fetch' in checked_modes %}checked{% endif %}><span><strong>With a one-time link</strong><small>The agent gets the real secret one time, for a program that needs it. Leave this off if the hub can do the work.</small></span></label>
+        <label class="choice"><input type="checkbox" name="ask_first" value="1" {% if draft_ask_first %}checked{% endif %}><span><strong>Ask me first</strong><small>You allow each use on the website before the hub does it.</small></span></label>
         <label class="choice" id="writes-choice"><input type="checkbox" name="allow_writes" value="1" {% if draft_writes %}checked{% endif %}><span><strong>Let agents make changes</strong><small>Off: read only. On: agents can also create, change and delete at this service through the hub.</small></span></label>
         <div class="access-preview-block" id="access-preview-block">
           <button type="button" class="btn-quiet" data-preview-access="/entries/preview-access" data-preview-kind="entry" data-preview-target="#access-preview-result" disabled>Check the real access</button>

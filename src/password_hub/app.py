@@ -70,6 +70,9 @@ ERROR_STATUS: dict[str, int] = {
     "WRITES_NOT_ALLOWED": 403,
     "HEADER_OVERRIDE_REFUSED": 400,
     "SUDO_NOT_ALLOWED": 403,
+    "APPROVAL_REQUIRED": 403,
+    "APPROVAL_REFUSED": 403,
+    "APPROVAL_LIMIT": 429,
     "HOST_KEY_CHANGED": 409,
     "HOST_KEY_UNVERIFIED": 409,
     "BAD_KEY_FORMAT": 400,
@@ -99,7 +102,10 @@ _SECURITY_HEADERS = {
 # at process start and never signs anyone in. All other v1 paths are unchanged.
 # Automatic backup (POST /backup/now and a settings block) is additive, and so is the
 # end of a token (PATCH /tokens/{id}/expiry, expires_in_days, expires_at and state).
-OWNER_API_VERSION = "2.0.0"
+# 3.0.0 removes sudo_password and linked_ssh_entry from PATCH /entries/{id}/ssh-settings
+# and sudo_password_configured, linked_ssh_entry and linked_ssh_entry_id from its
+# answer: the hub stores and sends no sudo password.
+OWNER_API_VERSION = "3.0.0"
 MCP_CONTRACT_VERSION = "2026-12-scoped-maintenance-1"
 
 

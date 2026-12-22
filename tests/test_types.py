@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from password_hub import all_types, get_type
+from password_hub.entries import is_owner_only_entry
 from password_hub.errors import ValidationError
 
 
@@ -28,6 +29,17 @@ def test_type_defaults_and_fields() -> None:
     assert "SSH passwords are not supported" in ssh.guidance
     assert any(f.label == "private_key" and f.kind == "secret" for f in ssh.fields)
     assert ssh.command_templates["bash"].startswith("curl -fsS LINK")
+    # The hub stores no sudo password.
+    assert "sudo_password" not in {f.label for f in ssh.fields}
+
+    admin = get_type("sudo_linux_admin")
+    assert admin.default_modes == {"hub": False, "fetch": False}
+    assert admin.command_templates == {}
+    assert "for you only" in admin.guidance
+    assert "passwordless sudo rule" in admin.guidance
+    assert "NOPASSWD: /usr/bin/systemctl restart myservice" in admin.guidance
+    # Also an entry that an old vault saved with agent modes is closed to agents.
+    assert is_owner_only_entry("sudo_linux_admin", ["hub", "fetch"]) is True
 
     api = get_type("api_key_or_token")
     assert api.default_modes == {"hub": True, "fetch": True}

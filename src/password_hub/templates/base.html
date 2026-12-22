@@ -24,6 +24,7 @@
 <header class="statusline">
   <div class="status-left">
   {% if status.backup %}<span class="status-item status-backup"><span class="mdi mdi-backup-restore" aria-hidden="true"></span>Last backup {{ status.backup }}</span>{% endif %}
+  {% if status.approvals %}<a class="status-item status-waits" href="/approvals"><span class="mdi mdi-alert-outline" aria-hidden="true"></span>{{ status.approvals }} {{ 'approval waits' if status.approvals == 1 else 'approvals wait' }}</a>{% endif %}
   {% if status.retirements %}<a class="status-item status-waits" href="/retirement-requests"><span class="mdi mdi-alert-outline" aria-hidden="true"></span>{{ status.retirements }} retirement {{ 'request waits' if status.retirements == 1 else 'requests wait' }}</a>{% endif %}
   </div>
   <a class="brand app-title" href="/" aria-label="{{ product_title }} home">
@@ -51,7 +52,7 @@
   <nav aria-label="Main navigation" class="nav" id="site-nav">
     {% for section, href, label, icon in [
       ('entries', '/entries', 'Entries', 'key-variant'), ('tokens', '/tokens', 'Connected tools', 'connection'),
-      ('activity', '/activity', 'Activity', 'history')
+      ('approvals', '/approvals', 'Approvals', 'shield-check-outline'), ('activity', '/activity', 'Activity', 'history')
     ] %}
     <a href="{{ href }}" class="nav-link"{% if active == section or (section == 'entries' and active in ('import', 'retirement')) %} aria-current="page"{% endif %}>
       <span class="mdi mdi-{{ icon }} nav-icon" aria-hidden="true"></span><span class="nav-label">{% if section == 'tokens' %}<span class="nav-long">Connected </span>tools{% else %}{{ label }}{% endif %}</span>

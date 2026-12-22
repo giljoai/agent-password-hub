@@ -57,18 +57,29 @@ and new recovery keys. If only their record fails, the change counts and the hub
 says that the record is missing.
 
 **Agents get metadata and permitted operations.** The MCP server
-exposes nine tools in two groups. Five discovery-and-use tools — `search`,
-`get_entry`, `use_secret`, `call_api`, `ssh_run` — are available to any token
+exposes ten tools in two groups. Six discovery-and-use tools — `search`,
+`get_entry`, `use_secret`, `run_with_secret`, `call_api`, `ssh_run` — are available to any token
 with access to an entry. Four maintenance tools — `create_entry`,
 `update_entry_metadata`, `rotate_secret`, `request_retirement` — require their
 own per-token owner grants and are off by default. Search and entry detail
 return names, aliases, descriptions, usage
 notes and field labels only. There is no `get_secret`, export or reveal tool,
-and no tool result contains a secret value. A one-time link from `use_secret` is
+and no tool result contains a secret value. A one-time link from `use_secret` or `run_with_secret` is
 different: whoever opens it gets the real value (see below). `call_api` and `ssh_run` attach the stored
 credential hub-side. Both also replace entry secrets in anything they return. That
 replacement is a safety net for accidents: it finds the exact value, not an encoded or
 changed copy.
+
+**Ask me first.** An agent can be tricked by a web page or a file into using a
+credential in a harmful way. For an entry with this switch on, the hub does nothing
+for `call_api`, `ssh_run` or `use_secret` until the owner allows that exact call on
+the website, one time: the tool, the entry, the token and its arguments. An approval
+for one command does not allow another one. The switch is off by default, so it
+protects only the entries where the owner turned it on. It is as strong as the
+owner's reading of each request: the owner sees the command, or the request line and the
+start of a request body (the first 1500 characters). Known secret values of the entry are
+replaced in that text; a secret of another entry is not recognised. The maintenance tools are not held by this switch.
+They have their own permissions.
 
 **Scoped tokens.** Each harness gets its own bearer token, stored only as a
 hash. A token's entry scope decides which entries it can reach, each entry's
@@ -84,7 +95,10 @@ the hub: if that clock is set back, an ended token works again until the same mo
 resolves it.
 
 **One-time fetch links.** `use_secret` returns a command containing a
-short-lived link. The link is single-use, defaults to 60 seconds (owner
+short-lived link. `run_with_secret` returns one line with such a link for each
+variable. That line puts the values in the environment of the agent's own command
+and does not run the command if a link fails. The values stay out of the chat, but
+the program that runs, and the machine it runs on, do get them. The link is single-use, defaults to 60 seconds (owner
 configurable 15 to 300), is bound to the field, the requesting token and the
 MCP request source address, and returns the bare value once as `text/plain`
 with `Cache-Control: no-store`. Reuse, expiry, a wrong source address or a
@@ -102,10 +116,9 @@ and transport errors answer normally).
 
 **Pinned SSH and pinned API hosts.** SSH access is key-only with hub-side
 Ed25519 generation; host keys are pinned, and a changed host key fails closed
-until the owner accepts the new key. `sudo` is off per entry and a stored sudo
-password travels on the channel stdin, never the command line. The whole command
-runs under sudo, and anything left on stdin is thrown away before the command starts,
-so the command cannot read the password there. `call_api`
+until the owner accepts the new key. `sudo` is off per entry. The hub stores no
+sudo password and sends none: it runs `sudo -n` with no stdin, so sudo works only
+with a passwordless sudo rule that you set on the server. `call_api`
 contacts only the scheme and host of the entry's stored base URL, never follows
 redirects, refuses writes unless the entry allows them, and caps response size
 and duration.
@@ -175,10 +188,9 @@ These limits are part of the design, not gaps to be fixed in a later version.
 - `ssh_run` does not limit commands. An agent can run everything that the stored login
   allows, by mistake or because a web page or file tricked it. Use a login with few
   rights, and limit it on the server.
-- **Allow sudo** gives the agent full control of that server. An agent that controls the
-  server, or only the login account, can change it to catch a sudo password that the hub
-  sends later. Use a sudo password that you use nowhere else. A narrow passwordless sudo
-  rule on the server is safer: then the hub stores no sudo password.
+- With **Allow sudo** the agent has every admin right that the server's passwordless
+  sudo rule gives. A rule for all commands gives the agent full control of that server.
+  Keep the rule narrow, for one command if you can. The hub stores no sudo password.
 - One-time links are on by default for API keys, databases, file credentials and
   "other" entries. Turn them off per entry if the hub can do the work.
 - If the owner password and the recovery key are both lost, the data cannot be
@@ -232,7 +244,7 @@ This community project has no bug bounty or paid support commitment.
 
 ## Supported versions
 
-The current `1.0.0rc2` candidate receives fixes; `1.0.0rc1` and `0.2.0a1` are superseded.
+The current `1.0.0rc3` candidate receives fixes; `1.0.0rc2`, `1.0.0rc1` and `0.2.0a1` are superseded.
 There is no separately maintained long-term-support branch. Because the hub is
 deployed offline by design, apply a fix by rebuilding the image from the fixed
 source and replacing the container, then verify the startup health check over
