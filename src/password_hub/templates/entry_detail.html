@@ -98,7 +98,7 @@
     </div>
     <h3 class="fact-sub">How they use it</h3>
     <label class="choice"><input type="checkbox" name="modes" value="hub" {% if access.hub or access.choice == 'none' %}checked{% endif %}><span><strong>Through the hub</strong><small>The hub does the work. The agent never sees the secret. Safest.</small></span></label>
-    <label class="choice"><input type="checkbox" name="modes" value="fetch" {% if access.fetch %}checked{% endif %}><span><strong>With a one-time link</strong><small>The agent gets the secret one time, for a program that needs it.</small></span></label>
+    <label class="choice"><input type="checkbox" name="modes" value="fetch" {% if access.fetch %}checked{% endif %}><span><strong>With a one-time link</strong><small>The agent gets the real secret one time, for a program that needs it. Leave this off if the hub can do the work.</small></span></label>
     {% if is_api %}<label class="choice"><input type="checkbox" name="allow_writes" value="1" {% if allow_writes %}checked{% endif %}><span><strong>Let agents make changes</strong><small>Off: read only. On: agents can also create, change and delete at this service through the hub.</small></span></label>{% endif %}
     <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a></div>
   </form>
@@ -261,10 +261,11 @@
     <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
     {% set sudo_value = (fields|selectattr('label','equalto','allow_sudo')|selectattr('kind','equalto','plain')|map(attribute='value')|list|first) or '' %}
     <label class="checkbox"><input type="checkbox" name="allow_sudo" data-type="bool" {% if sudo_value|trim|lower in ['1', 'true', 'yes', 'on'] %}checked{% endif %}> Allow sudo</label>
+    <p class="hint">Allow sudo gives agents full control of this server. A narrow passwordless sudo rule on the server is safer.</p>
     <div class="field">
       <label for="ssh-sudo-password">Sudo password</label>
       <input id="ssh-sudo-password" type="password" name="sudo_password" autocomplete="new-password">
-      <p class="hint">Leave blank to keep the current sudo password. Stored on channel stdin, never in the command line.</p>
+      <p class="hint">Leave blank to keep the current sudo password. Use one that you use nowhere else.</p>
     </div>
     <button type="submit" class="btn btn-primary">Save SSH settings</button>
   </form>

@@ -786,7 +786,7 @@ def test_owner_api_and_mcp_ssh_run_end_to_end(tmp_path: Path) -> None:
                 assert sudo_run.status_code == 200, sudo_run.text
                 assert CANARY not in sudo_run.text
                 sudo_cmd, sudo_stdin = calls[-1]
-                assert sudo_cmd.startswith("sudo -S -p '' id")
+                assert sudo_cmd.startswith("sudo -S -p '' -- sh -c ")
                 assert sudo_stdin == (CANARY + "\n").encode()
 
                 async with mcp_session(app, raw) as client:

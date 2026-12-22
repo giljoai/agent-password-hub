@@ -93,6 +93,19 @@ def _looks_passphrase_protected(text: str, exc: Exception) -> bool:
     return "ENCRYPTED" in upper or "PROC-TYPE:" in upper
 
 
+# Root's shell first throws away whatever is left on stdin. sudo does not read the
+# password when it does not need one, and the agent's command must never find it there.
+_SUDO_SCRIPT = 'cat >/dev/null && exec </dev/null && exec sh -c "$1"'
+# Backslashes sit in double quotes because fish also escapes inside single quotes.
+_SHELL_QUOTES = str.maketrans({"'": "'\"'\"'", "\\": "'\"\\\\\"'"})
+
+
+def sudo_with_password(command: str) -> str:
+    """Run the whole command under sudo, with no part of it outside or before sudo."""
+    quoted = "'" + command.translate(_SHELL_QUOTES) + "'"
+    return f"sudo -S -p '' -- sh -c '{_SUDO_SCRIPT}' sh {quoted}"
+
+
 class SshEngine:
     """Entry-scoped hub-side SSH operations over AsyncSSH (key auth only)."""
 
@@ -478,7 +491,7 @@ class SshEngine:
                 input_bytes: bytes | None = None
                 if sudo:
                     if sudo_password is not None:
-                        remote_command = f"sudo -S -p '' {command}"
+                        remote_command = sudo_with_password(command)
                         input_bytes = (sudo_password + "\n").encode("utf-8")
                     else:
                         remote_command = f"sudo -n {command}"

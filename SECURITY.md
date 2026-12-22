@@ -56,7 +56,7 @@ token or permission in one transaction with its activity record. If the hub answ
 and new recovery keys. If only their record fails, the change counts and the hub log
 says that the record is missing.
 
-**Agents get metadata and permitted operations, never values.** The MCP server
+**Agents get metadata and permitted operations.** The MCP server
 exposes nine tools in two groups. Five discovery-and-use tools — `search`,
 `get_entry`, `use_secret`, `call_api`, `ssh_run` — are available to any token
 with access to an entry. Four maintenance tools — `create_entry`,
@@ -64,9 +64,11 @@ with access to an entry. Four maintenance tools — `create_entry`,
 own per-token owner grants and are off by default. Search and entry detail
 return names, aliases, descriptions, usage
 notes and field labels only. There is no `get_secret`, export or reveal tool,
-and no tool returns a secret value. `call_api` and `ssh_run` attach the stored
-credential hub-side, so the value never reaches the agent; both redact entry
-secrets from anything they return.
+and no tool result contains a secret value. A one-time link from `use_secret` is
+different: whoever opens it gets the real value (see below). `call_api` and `ssh_run` attach the stored
+credential hub-side. Both also replace entry secrets in anything they return. That
+replacement is a safety net for accidents: it finds the exact value, not an encoded or
+changed copy.
 
 **Scoped tokens.** Each harness gets its own bearer token, stored only as a
 hash. A token's entry scope decides which entries it can reach, each entry's
@@ -101,7 +103,9 @@ and transport errors answer normally).
 **Pinned SSH and pinned API hosts.** SSH access is key-only with hub-side
 Ed25519 generation; host keys are pinned, and a changed host key fails closed
 until the owner accepts the new key. `sudo` is off per entry and a stored sudo
-password travels on the channel stdin, never the command line. `call_api`
+password travels on the channel stdin, never the command line. The whole command
+runs under sudo, and anything left on stdin is thrown away before the command starts,
+so the command cannot read the password there. `call_api`
 contacts only the scheme and host of the entry's stored base URL, never follows
 redirects, refuses writes unless the entry allows them, and caps response size
 and duration.
@@ -168,6 +172,15 @@ These limits are part of the design, not gaps to be fixed in a later version.
 - A one-time fetch link is itself a short-lived credential. Expiry does not
   recall a value already fetched, and the workstation process that redeems the
   link receives the real secret.
+- `ssh_run` does not limit commands. An agent can run everything that the stored login
+  allows, by mistake or because a web page or file tricked it. Use a login with few
+  rights, and limit it on the server.
+- **Allow sudo** gives the agent full control of that server. An agent that controls the
+  server, or only the login account, can change it to catch a sudo password that the hub
+  sends later. Use a sudo password that you use nowhere else. A narrow passwordless sudo
+  rule on the server is safer: then the hub stores no sudo password.
+- One-time links are on by default for API keys, databases, file credentials and
+  "other" entries. Turn them off per entry if the hub can do the work.
 - If the owner password and the recovery key are both lost, the data cannot be
   recovered. There is no escrow, no reset channel and no vendor recovery.
 - Anyone who gets both the key file and the vault data can open the vault

@@ -58,7 +58,10 @@ headers=None, body=None, token=None, source_address=None, client=None)` returns
     `accept_new_host_key(entry_ref)` is the owner action that pins it.
   - `sudo=true` requires the entry's `allow_sudo` plain field (default false,
     `SUDO_NOT_ALLOWED`). If a `sudo_password` secret exists it is sent on channel
-    stdin (never in the command line) and redacted from output. Without one,
+    stdin (never in the command line) and redacted from output. The whole command
+    then runs under sudo in `sh -c`, after leftover stdin is thrown away. A sudoers
+    rule that allows only some commands does not fit this; use a passwordless rule
+    and store no password. Without a stored password,
     `sudo -n` is used.
   - Output is capped at `ssh_run_output_limit_bytes` (default 1 MB) with
     `\n[output truncated]`; timeout defaults to 60 s and cannot exceed the hub

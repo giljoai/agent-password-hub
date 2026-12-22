@@ -191,7 +191,9 @@ Input schema:
 
 Hub-side SSH command using the stored key and pinned host key. One command per
 call; `sudo=true` requires `allow_sudo` and supplies a stored sudo password on
-stdin. Output is capped and entry secrets are redacted. Defaults: `sudo=false`,
+stdin. With a stored sudo password the whole command, also pipes and redirects, runs
+as root in `sh`, so do not start it with sudo options. For another user, write
+`sudo -u NAME COMMAND` inside the command. Output is capped and entry secrets are redacted. Defaults: `sudo=false`,
 `timeout_seconds=null` (hub default 60 s, capped at the hub maximum). Result (JSON
 text): `{"exit_code", "stdout", "stderr", "truncated"}`.
 

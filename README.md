@@ -86,13 +86,14 @@ The agent never saw the password. The hub's Activity page shows each use.
     </td>
     <td width="33%" valign="top">
       <h3>Discover</h3>
-      Agents search by name and see only safe details. No tool returns a
-      secret value.
+      Agents search by name and see only safe details: names, descriptions
+      and plain fields.
     </td>
     <td width="33%" valign="top">
       <h3>Use</h3>
-      The hub makes the API call or runs the SSH command itself. Or it hands
-      out a one-time link that expires fast.
+      The hub makes the API call or runs the SSH command itself. Or, if
+      you allow it, a one-time link gives the real value to the agent's
+      computer.
     </td>
   </tr>
 </table>
@@ -179,7 +180,7 @@ README repeats only the install prompt above.
 | | |
 |---|---|
 | **One encrypted vault** | SQLCipher database with a random 256-bit key, unlocked by your password or your recovery key |
-| **Per-entry rules** | `hub` (the hub does the work), `fetch` (one-time, short-lived link) or `owner_only` (hidden) |
+| **Per-entry rules** | `hub` (the hub does the work), `fetch` (a one-time link that gives out the real value) or `owner_only` (hidden) |
 | **Per-tool access** | Each connected tool sees only the entries you allow |
 | **Quiet by default** | No outbound traffic unless an agent or you ask for a stored host |
 | **Owner website** | Sign in, add entries, connect tools, see activity, back up and restore |
@@ -193,7 +194,17 @@ README repeats only the install prompt above.
 The hub stops **accidental disclosure** of credentials in chats, transcripts
 and logs. It does **not** protect against a malicious agent with shell access,
 a compromised computer, or someone who gets your password, recovery key or
-opt-in key file. A one-time fetch link is itself a short-lived credential.
+opt-in key file.
+
+- **Through the hub** is the safest way: the hub uses the secret for the agent.
+- **A one-time link gives out the real secret.** The agent can read it. Links are
+  on by default for API keys, databases, file credentials and "other" entries.
+  Turn them off per entry if you do not need them.
+- **An agent with SSH access can run any command that login allows.** Give it a
+  login with few rights.
+- **Allow sudo means full control of that server.** Such an agent can also find
+  ways to catch the sudo password there. Sudo is off by default.
+
 Lose both the password and the recovery key, and the data is gone.
 Full model: [SECURITY.md](SECURITY.md).
 

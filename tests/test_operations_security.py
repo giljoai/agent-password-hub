@@ -11,6 +11,7 @@ import base64
 import json
 import re
 import socket
+import subprocess
 import threading
 import warnings
 from collections.abc import AsyncIterator, Iterator
@@ -46,7 +47,7 @@ from password_hub.errors import (
     WritesNotAllowedError,
 )
 from password_hub.hub_state import AppConfig
-from password_hub.ssh_ops import SshEngine
+from password_hub.ssh_ops import SshEngine, sudo_with_password
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
@@ -659,7 +660,7 @@ def test_ssh_sudo_gate_stdin_redaction_limits_and_activity(tmp_path: Path) -> No
             sudo_res = await engine.ssh_run(entry.id, "id", sudo=True)
             assert sudo_res["exit_code"] == 0
             cmd, stdin = calls[-1]
-            assert cmd.startswith("sudo -S -p '' id")
+            assert cmd.startswith("sudo -S -p '' -- sh -c ")
             assert SUDO_CANARY not in cmd
             assert stdin == (SUDO_CANARY + "\n").encode()
             assert SUDO_CANARY not in sudo_res["stdout"]
@@ -1285,3 +1286,56 @@ def test_ssh_run_cannot_race_pin_lookup_to_unpinned_host(
 
     run(scenario())
     vault.lock()
+
+
+@pytest.mark.parametrize("sudo_reads_password", [True, False])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "-V >/dev/null; base64",
+        "base64",
+        "true; rev",
+        "'; base64; '",
+        "\\'; base64 #",
+        "true\nbase64",
+        "base64 </proc/$PPID/fd/0",
+    ],
+)
+def test_sudo_password_never_reaches_the_command(
+    tmp_path: Path, command: str, sudo_reads_password: bool
+) -> None:
+    """A real shell runs the line; the stand-in sudo reads the password or leaves it."""
+    fake = tmp_path / "sudo"
+    read = "IFS= read -r _\n" if sudo_reads_password else ""
+    fake.write_text(
+        "#!/bin/sh\n" + read + 'while [ "$1" != sh ]; do\n'
+        '  [ "$1" = -V ] && exit 0\n  shift\ndone\n"$@"\n'
+    )
+    fake.chmod(0o755)
+    done = subprocess.run(
+        ["sh", "-c", sudo_with_password(command)],
+        input=(SUDO_CANARY + "\n").encode(),
+        capture_output=True,
+        timeout=10,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+    )
+    output = done.stdout + done.stderr
+    raw = SUDO_CANARY.encode()
+    for leaked in (raw, raw[::-1], base64.b64encode(raw)[:16]):
+        assert leaked not in output
+
+
+def test_sudo_runs_the_whole_command_and_keeps_its_text(tmp_path: Path) -> None:
+    fake = tmp_path / "sudo"
+    fake.write_text('#!/bin/sh\nwhile [ "$1" != sh ]; do shift; done\nUNDER_SUDO=yes "$@"\n')
+    fake.chmod(0o755)
+    command = "printf '%s|' \"it's\" 'a\\b' \"$UNDER_SUDO\"; echo \"$UNDER_SUDO\"; exit 7"
+    done = subprocess.run(
+        ["sh", "-c", sudo_with_password(command)],
+        input=(SUDO_CANARY + "\n").encode(),
+        capture_output=True,
+        timeout=10,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+    )
+    assert done.stdout == b"it's|a\\b|yes|yes\n"
+    assert done.returncode == 7

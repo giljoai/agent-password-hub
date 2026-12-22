@@ -573,7 +573,8 @@ A tool also needs the entry in its own entry list. Both sides must agree.
 - **Through the hub:** the tool asks the hub, and the hub uses the secret for
   it. The tool never sees the value.
 - **With a one-time link:** the tool gets a short-lived link and fetches the
-  value one time.
+  real value one time. The tool can read that value. Turn this off when the hub
+  can do the work.
 - Website logins, recovery codes and secure notes are for you only. Tools
   cannot use them. **Settings → One-time links → Show owner-only entries to
   agents in scope** lets tools see their names and plain fields only, never
@@ -658,8 +659,12 @@ The safest way for a tool to use a secret is to let the hub use it:
 - `ssh_run` runs a command on a server with the stored SSH login.
 - `call_api` calls a web service with the stored key.
 
-In both, the secret stays in the hub. The tool gets the result, never the
-secret.
+In both, the hub uses the secret and the tool gets the result.
+
+An agent with an SSH entry can run every command that the login allows. **Allow
+sudo** gives it full control of that server, and it can then find ways to catch
+the sudo password there. Use a login with few rights. A narrow passwordless sudo
+rule on the server is safer than a stored sudo password.
 
 `use_secret` is for a task that truly needs the value on the tool's
 computer. It returns a command with a short-lived one-time link. Run that

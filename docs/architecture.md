@@ -239,7 +239,7 @@ them, and redacts every entry secret from the response before returning it.
 `ssh_run` connects with key-only AsyncSSH auth against a pinned host key,
 refuses a changed host key until the owner accepts the new one, gates `sudo`
 per entry, sends a stored sudo password on channel stdin (never the command
-line), and redacts secrets from output. Both cap output size and duration and
+line) and drops leftover stdin before the command starts, and redacts secrets from output. Both cap output size and duration and
 record metadata-only activity rows. See [docs/operations.md](operations.md).
 
 ### Owner website (`website.py`, `templates/`, `static/`)
