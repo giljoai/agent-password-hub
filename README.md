@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Let your AI agents log in without pasting secrets into chat.</strong><br>
-  A self-hosted credential hub for coding agents on your own computer or private network.
+  A simple, self-hosted secrets manager for AI coding agents on your private LAN.
 </p>
 
 <p align="center">
@@ -22,6 +22,7 @@
   <a href="#what-it-does">What it does</a> ·
   <a href="#security-limits-stated-plainly">Security</a> ·
   <a href="docs/owner-walkthrough.md">Walkthrough</a> ·
+  <a href="#contributing">Contribute</a> ·
   <a href="SECURITY.md">Report a problem</a>
 </p>
 
@@ -37,6 +38,21 @@ ask the hub to use it. You decide, per entry and per tool, what is allowed.
 
 It is not a personal password manager: no browser autofill, phone app or
 sharing. One owner, one Linux container, one encrypted database.
+
+## What this is
+
+- **A LAN tool.** Run it on your own computer or private network. Do not put
+  it on the public internet.
+- **A very simple secrets manager for agents.** Store a secret one time, let
+  agents find it by name, and let them use it without a paste into chat.
+- **Free and open.** MIT license. Use it, change it and ship it as you like.
+- **A starting point, not a fortress.** It ships with plain defaults and tools
+  to make it stricter: a rule per entry, access per tool, and **Ask me first**.
+  How far you harden it is in your hands, for your network and your risk. It
+  has had no outside security review. Read the
+  [limits](#security-limits-stated-plainly) before you store real secrets.
+- **Open to help.** Fixes, hardening ideas and new entry types are welcome.
+  See [Contributing](#contributing).
 
 <table>
   <tr>
@@ -247,6 +263,16 @@ Tests use made-up data only, including a canary value that must never show up
 in search, previews, activity, errors or backups. See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 </details>
+
+## Contributing
+
+Contributions are welcome: bug fixes, hardening ideas, tests, docs and support
+for more agent tools. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Report a
+security problem in private, as [SECURITY.md](SECURITY.md) says, not in a public
+issue.
+
+This is a community project with no paid support. You run it and you own the
+result, so check it against your own needs.
 
 ## License
 

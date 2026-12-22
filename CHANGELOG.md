@@ -5,6 +5,11 @@ Versions follow the `pyproject.toml` version; the project is a self-hosted,
 single-owner credential service for private LANs and publishes nothing
 automatically.
 
+## Unreleased
+
+- README and CONTRIBUTING: say plainly that this is a simple LAN tool, that hardening is
+  in the hands of the developer who runs it, and that contributions are welcome.
+
 ## 1.0.0rc3 — community release candidate, 2026-12-22
 
 - **Security:** in earlier versions, a command sent with sudo could read the stored sudo

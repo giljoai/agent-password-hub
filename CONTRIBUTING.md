@@ -5,6 +5,11 @@ open-source utility (MIT) for private LANs, and these conventions keep it:
 self-hosted, single-owner, honest about limits, and free of real secrets
 anywhere in the repository.
 
+All kinds of help are welcome: bug fixes, tests, docs, support for more agent
+tools, and ideas that make the hub harder to misuse. The hub is a simple base.
+Each developer who runs it decides how far to harden it, and a good hardening
+step that others can turn on is a welcome pull request.
+
 ## Project layout
 
 ```
