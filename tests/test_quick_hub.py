@@ -828,7 +828,10 @@ OWNER_ROUTES: dict[str, Any] = {
     "POST /api/v1/auth/logout": {},
     "POST /api/v1/auth/change-password": {"old_password": PASSWORD, "new_password": "stolen"},
     "GET /entries": {},
-    "POST /entries": {"entry_type": "other", "name": "Stolen", "modes": "hub"},
+    "POST /entries": {
+        "entry_type": "other", "name": "Stolen", "modes": "hub",
+        "custom_label": "stolen", "custom_value": "stolen",
+    },
     "GET /entries/new": {},
     "GET /entries/{entry_id}": {},
     "GET /entries/{entry_id}/edit": {},
@@ -843,6 +846,9 @@ OWNER_ROUTES: dict[str, Any] = {
     "POST /entries/{entry_id}/details": {"expected_revision": "1", "usage_notes": "stolen"},
     "POST /entries/{entry_id}/secret": {
         "expected_revision": "1", "field": "token", "value": "stolen",
+    },
+    "POST /entries/{entry_id}/secret/add": {
+        "expected_revision": "1", "label": "stolen", "value": "stolen",
     },
     "POST /entries/preview-access": {"token_scope": "all_active", "modes": ["hub"],
                                      "entry_type": "other"},

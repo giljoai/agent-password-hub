@@ -1486,6 +1486,9 @@ def create_entry_submit(request: Request, form: FormDep) -> Response:
                     "Plain fields are visible to agents; use a secret field instead."
                 )
             fields.append(_parse_field_payload(label, kind, value, desc))
+        if entry_type == "other" and not any(f.get("value") for f in fields):
+            # This type has no required field, so an empty form would save an empty entry.
+            raise ValidationError("Step 3 is empty. Give the secret a name and type its value.")
         modes = set(_form_values(form, "modes"))
         entry_scope = str(form.get("token_scope", "") or "")
         checked_tokens = _form_values(form, "allowed_token_ids")
@@ -1572,7 +1575,7 @@ def create_entry_submit(request: Request, form: FormDep) -> Response:
     return _redirect(f"/entries/{entry.id}?notice={notice}")
 
 
-_ENTRY_CARDS = ("name", "description", "access", "secret", "connection", "details")
+_ENTRY_CARDS = ("name", "description", "access", "secret", "add_secret", "connection", "details")
 
 # The stored labels are for agents. These are the owner's words for the same fields.
 _FIELD_TITLES = {
@@ -1985,6 +1988,26 @@ def replace_secret_submit(request: Request, entry_id: str, form: FormDep) -> Res
         return {"fields": [{"label": label, "kind": "secret", "value": value}]}
 
     return _entry_change(request, entry_id, form, "secret", change, "secret_replaced")
+
+
+@router.post("/entries/{entry_id}/secret/add")
+def add_secret_submit(request: Request, entry_id: str, form: FormDep) -> Response:
+    """Put one more secret in the entry, also when it was saved with none."""
+
+    def change(_state: HubState, current: Entry) -> dict[str, Any]:
+        label = str(form.get("label", "")).strip()
+        value = form.get("value")
+        if not label:
+            raise ValidationError("Give the secret a name")
+        if not isinstance(value, str) or not value:
+            raise ValidationError("Type the secret")
+        taken = {f.label for f in current.fields} | _shown_elsewhere(current.type)
+        taken |= {fs.label for fs in get_type(current.type).fields if fs.kind != "secret"}
+        if label in taken:
+            raise ValidationError(f"This entry already has a field named {label}")
+        return {"fields": [{"label": label, "kind": "secret", "value": value}]}
+
+    return _entry_change(request, entry_id, form, "add_secret", change, "secret_added")
 
 
 @router.get("/entries/{entry_id}/edit")

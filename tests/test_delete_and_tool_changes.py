@@ -504,6 +504,52 @@ def test_access_card_does_not_undo_a_tool_list_the_owner_set(tmp_path: Any) -> N
         assert not tokens.can_access_entry(vault.get_token(tool.id), vault.get_entry(entry.id))
 
 
+def test_add_a_secret_to_an_entry_that_has_none(tmp_path: Any) -> None:
+    client, app, csrf = _site(tmp_path)
+    with client:
+        vault = app.state.hub.vault
+        entry = vault.create_entry(name="EMPTY", entry_type="other", fields=[])
+        path = f"/entries/{entry.id}"
+        assert f"{path}?change=add_secret#secret" in client.get(path).text
+        assert f'action="{path}/secret/add"' in client.get(f"{path}?change=add_secret").text
+
+        def send(**data: str) -> Any:
+            body = {"csrf_token": csrf, "label": "api_key", "value": CANARY,
+                    "expected_revision": str(vault.get_entry(entry.id).revision), **data}
+            return client.post(f"{path}/secret/add", data=body, follow_redirects=False)
+
+        for bad in ({"label": " "}, {"value": ""}, {"label": "ask_first"},
+                    {"label": "ip_address"}):
+            refused = send(**bad)
+            assert refused.status_code == 400 and CANARY not in refused.text
+        assert send(csrf_token="wrong").status_code >= 400
+        assert not vault.get_entry(entry.id).fields
+
+        saved = send()
+        assert saved.status_code == 303
+        page = client.get(saved.headers["location"]).text
+        assert "Replace secret" in page and CANARY not in page
+        [field] = vault.get_entry(entry.id, reveal_secrets=True).fields
+        assert (field.label, field.kind, field.value) == ("api_key", "secret", CANARY)
+        # A second one is fine, and the same name never overwrites the first.
+        assert send(value="other").status_code == 400
+        assert send(label="second").status_code == 303
+        stored = vault.get_entry(entry.id, reveal_secrets=True).fields
+        assert [(f.label, f.value) for f in stored] == [("api_key", CANARY), ("second", CANARY)]
+
+
+def test_add_entry_of_type_other_is_never_saved_empty(tmp_path: Any) -> None:
+    client, app, csrf = _site(tmp_path)
+    with client:
+        body = {"csrf_token": csrf, "entry_type": "other", "name": "EMPTY", "who": "none",
+                "custom_label": "", "custom_value": ""}
+        refused = client.post("/entries", data=body, follow_redirects=False)
+        assert refused.status_code == 400 and "Step 3 is empty" in refused.text
+        assert not app.state.hub.vault.list_entries()
+        body.update(custom_label="key", custom_value=CANARY)
+        assert client.post("/entries", data=body, follow_redirects=False).status_code == 303
+
+
 def test_details_card_cannot_set_a_connection_setting(tmp_path: Any) -> None:
     """An own field named like a connection setting is refused."""
     client, app, csrf = _site(tmp_path)

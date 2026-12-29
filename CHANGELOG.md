@@ -5,10 +5,13 @@ Versions follow the `pyproject.toml` version; the project is a self-hosted,
 single-owner credential service for private LANs and publishes nothing
 automatically.
 
-## Unreleased
+## 1.0.0rc4 — community release candidate, 2026-12-29
 
 - README and CONTRIBUTING: say plainly that this is a simple LAN tool, that hardening is
   in the hands of the developer who runs it, and that contributions are welcome.
+- **Add a secret** button on every entry page. Before, an entry that was saved with no
+  secret gave no clear way to put one in.
+- The website no longer saves an entry of the type **Other** when step 3 is empty.
 
 ## 1.0.0rc3 — community release candidate, 2026-12-22
 

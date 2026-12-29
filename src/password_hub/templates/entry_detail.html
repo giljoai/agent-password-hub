@@ -108,7 +108,21 @@
 
 <section class="fact-card" id="secret" aria-labelledby="secret-title">
   <div class="fact-head"><div><h2 id="secret-title">Secret</h2>
-    <p class="fact-line">{% if secret_views %}Show, Copy and Replace ask for your password again.{% else %}This entry has no secret.{% endif %}</p></div></div>
+    <p class="fact-line">{% if secret_views %}Show, Copy and Replace ask for your password again.{% else %}This entry has no secret yet.{% endif %}</p></div>
+    {% if active and change != 'add_secret' %}<a class="btn btn-secondary" href="/entries/{{ entry.id }}?change=add_secret#secret">Add a secret</a>{% endif %}
+  </div>
+  {% if change == 'add_secret' %}
+  <form method="post" action="/entries/{{ entry.id }}/secret/add" class="fact-body form-stack" id="add-secret-form" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
+    <div class="field"><label for="add-secret-name">Name of the secret</label>
+      <input id="add-secret-name" name="label" type="text" autocomplete="off" aria-describedby="add-secret-help" required autofocus>
+      <p class="hint" id="add-secret-help">Agents see this name. Example: api_key</p></div>
+    <div class="field"><label for="add-secret-value">The secret</label>
+      <textarea id="add-secret-value" name="value" rows="2" required autocomplete="off" spellcheck="false"></textarea></div>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save secret</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a></div>
+  </form>
+  {% endif %}
   {% if secret_views or value_views %}
   <div class="fact-body">
   {% for f in secret_views %}
