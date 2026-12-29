@@ -21,7 +21,7 @@
 {% endif %}
 {% set filtered = query or filter_type or filter_environment or filter_who or include_retired %}
 <form method="get" action="/entries" class="list-tools" role="search" id="entry-filters">
-  <input id="entry-search" name="q" type="search" value="{{ query }}" data-table-filter="#entries-table" aria-label="Search entries" placeholder="Search by name or type">
+  <input id="entry-search" name="q" type="search" value="{{ query }}" aria-label="Search entries" placeholder="Search all entries">
   <select id="filter-type" name="type" aria-label="Type" data-autosubmit>
     <option value="">All types</option>
     {% for t in entry_types %}
@@ -47,6 +47,7 @@
   <button type="submit" class="btn btn-secondary">Search</button>
   {% if filtered %}<a class="btn-quiet" href="/entries">Clear</a>{% endif %}
 </form>
+<div id="entry-list">
 <div class="table-wrap entry-results">
 <table id="entries-table" class="data-table list-table" aria-label="Entries" {% if not entries %}hidden{% endif %}>
   <thead>
@@ -59,7 +60,7 @@
   </thead>
   <tbody>
   {% for entry in entries %}
-    <tr data-search="{{ entry.search }}" {% if entry['state'] == 'retired' %}class="row-retired"{% endif %}>
+    <tr {% if entry['state'] == 'retired' %}class="row-retired"{% endif %}>
       <td><a href="/entries/{{ entry.id }}">{{ entry.name }}</a>{% if entry.state == 'retired' %} <span class="pill pill-quiet">Retired</span>{% endif %}</td>
       <td data-label="Type">{{ entry.type_display }}</td>
       <td data-label="Who can use it">{{ who_pill(entry.who) }}</td>
@@ -68,14 +69,14 @@
   {% endfor %}
   </tbody>
 </table>
-{% if entries or filtered %}
-<section class="entry-empty" id="entry-no-match" {% if entries %}hidden{% endif %}>
+{% if not entries and filtered %}
+<section class="entry-empty" id="entry-no-match">
   <span class="mdi mdi-magnify" aria-hidden="true"></span>
   <h2>No matching entries</h2>
-  <p>{% if pages > 1 %}This looked at one page only. Press Search to look at all entries.{% else %}Try a shorter search or change the filters.{% endif %}</p>
+  <p>Try a shorter search or change the filters.</p>
   <a href="/entries" class="btn btn-secondary">Clear all filters</a>
 </section>
-{% else %}
+{% elif not entries %}
 <section class="entry-empty">
   <span class="mdi mdi-key-plus" aria-hidden="true"></span>
   <h2>No entries yet.</h2>
@@ -105,4 +106,5 @@
 {% else %}
 <p id="entry-count" role="status" class="visually-hidden">0 entries</p>
 {% endif %}
+</div>
 {% endblock %}

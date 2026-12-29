@@ -5,6 +5,12 @@ Versions follow the `pyproject.toml` version; the project is a self-hosted,
 single-owner credential service for private LANs and publishes nothing
 automatically.
 
+## 1.0.0rc6 — community release candidate, 2026-12-29
+
+- **Fixed:** the search on the Entries page looked only at the page on the screen while you typed,
+  so with more than 25 entries it said "No matching entries" for an entry on a later page. It now
+  looks at all entries.
+
 ## 1.0.0rc5 — community release candidate, 2026-12-29
 
 - **One Edit page for each entry.** The **Edit** button opens a page that looks like

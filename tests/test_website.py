@@ -197,6 +197,57 @@ def test_setup_dropdown_types_and_entry_creation(
         context.close()
 
 
+def test_search_while_typing_looks_at_all_pages(
+    live_site: tuple[str, FastAPI], browser: Browser
+) -> None:
+    """The list shows 25 entries. A search must also find number 26 and later."""
+    base, app = live_site
+    context, page = _new_page(browser)
+    try:
+        _setup_and_sign_in(page, base)
+        for number in range(40):
+            app.state.hub.vault.create_entry(
+                name=f"Alpha {number:02}", entry_type="other",
+                fields=[{"label": "note", "kind": "plain", "value": "Synthetic"}],
+            )
+        late = app.state.hub.vault.create_entry(
+            name="Zulu / chat", entry_type="other",
+            fields=[{"label": "note", "kind": "plain", "value": "Synthetic"}],
+        )
+        page.goto(base + "/entries")
+        rows = page.locator("#entries-table tbody tr")
+        expect(rows).to_have_count(25)
+        expect(page.locator("#entry-list")).not_to_contain_text("Zulu")
+        search = page.locator("#entry-search")
+        search.press_sequentially("zulu")
+        expect(rows).to_have_count(1)
+        expect(rows).to_contain_text("Zulu / chat")
+        expect(rows.locator("time")).to_contain_text("today")
+        expect(page.locator("#entry-count")).to_have_text("1 to 1 of 1 entry")
+        expect(search).to_be_focused()
+        # Back from the entry opens the same list.
+        rows.locator("a").click()
+        page.wait_for_url(re.compile(late.id))
+        page.go_back()
+        expect(rows).to_have_count(1)
+        expect(search).to_have_value("zulu")
+        search.fill("nothing like this")
+        expect(page.locator("#entry-no-match")).to_be_visible()
+        # An empty search brings the whole list back, with a page-size choice that works.
+        search.fill("")
+        expect(rows).to_have_count(25)
+        page.select_option("#per-page", "50")
+        expect(rows).to_have_count(41)
+        search.fill("alpha")
+        expect(rows).to_have_count(40)
+        # A lock while the page is open leads to the sign-in page.
+        context.clear_cookies()
+        search.fill("zulu")
+        page.wait_for_url(re.compile("/sign-in"))
+    finally:
+        context.close()
+
+
 def _create_ssh_entry(page: Page, base: str, name: str) -> None:
     page.goto(base + "/entries/new")
     page.select_option("#entry_type", "ssh_access")

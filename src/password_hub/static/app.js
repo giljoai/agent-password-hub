@@ -13,10 +13,6 @@
     return "";
   }
 
-  function normalize(text) {
-    return (text || "").toLowerCase().replace(/[\s_\-./]+/g, " ").trim();
-  }
-
   // ---- times in the owner's own time zone -----------------------------
   // The server often runs on UTC. It sends each time as <time datetime=...>
   // and the browser shows it in the zone of the computer the owner sits at.
@@ -615,36 +611,43 @@
   document.querySelectorAll("input[data-autosubmit-check]").forEach(function (box) {
     box.addEventListener("change", function () { if (box.form) box.form.submit(); });
   });
-  document.querySelectorAll("select[data-autosubmit]").forEach(function (select) {
-    select.addEventListener("change", function () { if (select.form) select.form.submit(); });
+  document.addEventListener("change", function (event) {
+    if (event.target.matches("select[data-autosubmit]")) event.target.form.submit();
   });
 
-  // ---- table search-as-you-type ----------------------------------------
-  document.querySelectorAll("[data-table-filter]").forEach(function (input) {
-    var selector = input.getAttribute("data-table-filter");
-    var table = document.querySelector(selector);
-    if (!table) return;
-    var empty = table.id === "entries-table" && document.getElementById("entry-no-match");
-    var count = document.getElementById("entry-count");
-    input.addEventListener("input", function () {
-      var visible = 0;
-      var q = normalize(input.value);
-      var tokens = q.split(" ").filter(Boolean);
-      table.querySelectorAll("tbody tr").forEach(function (row) {
-        var haystack = row.getAttribute("data-search");
-        if (haystack === null) return;
-        var text = normalize(haystack);
-        var match = !q || text.indexOf(q) !== -1 || (tokens.length > 0 && tokens.every(function (t) { return text.indexOf(t) !== -1; }));
-        row.hidden = !match;
-        if (match) visible++;
+  // ---- search the entries while typing --------------------------------
+  // The server looks through all entries, not only the page on the screen, and
+  // sends back the list. The address follows, so Back opens the same list.
+  (function () {
+    var form = document.getElementById("entry-filters");
+    var input = document.getElementById("entry-search");
+    if (!form || !input) return;
+    var timer = null;
+    var latest = 0;
+    function search() {
+      var params = new URLSearchParams(new FormData(form));
+      Array.from(params.keys()).forEach(function (key) { if (!params.get(key)) params.delete(key); });
+      var url = "/entries" + (params.toString() ? "?" + params : "");
+      var mine = ++latest;
+      fetch(url, { credentials: "same-origin" }).then(function (response) {
+        if (!response.ok || response.redirected) throw new Error("no list");
+        return response.text();
+      }).then(function (html) {
+        if (mine !== latest) return;
+        var list = new DOMParser().parseFromString(html, "text/html").getElementById("entry-list");
+        localTimes(list);
+        document.getElementById("entry-list").replaceWith(document.adoptNode(list));
+        history.replaceState(null, "", url);
+      }).catch(function () {
+        // Locked, signed out or no connection: a normal page load says which.
+        if (mine === latest) location.href = url;
       });
-      if (empty) {
-        table.hidden = visible === 0;
-        empty.hidden = visible !== 0;
-        count.textContent = visible + (visible === 1 ? " entry" : " entries");
-      }
+    }
+    input.addEventListener("input", function () {
+      clearTimeout(timer);
+      timer = setTimeout(search, 200);
     });
-  });
+  })();
 
   // ---- fields of the owner's own, on the Add page, the entry page and the edit page
   (function () {
