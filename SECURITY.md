@@ -244,7 +244,7 @@ This community project has no bug bounty or paid support commitment.
 
 ## Supported versions
 
-The current `1.0.0rc4` candidate receives fixes; `1.0.0rc3`, `1.0.0rc2`, `1.0.0rc1` and `0.2.0a1` are superseded.
+The current `1.0.0rc5` candidate receives fixes; `1.0.0rc4`, `1.0.0rc3`, `1.0.0rc2`, `1.0.0rc1` and `0.2.0a1` are superseded.
 There is no separately maintained long-term-support branch. Because the hub is
 deployed offline by design, apply a fix by rebuilding the image from the fixed
 source and replacing the container, then verify the startup health check over

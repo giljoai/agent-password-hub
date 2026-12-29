@@ -318,15 +318,14 @@ def test_stale_edit_conflict_tokens_activity_and_settings(
         page2 = context.new_page()
         page.goto(edit_url)
         page2.goto(edit_url)
-        # The secondary details live in a collapsed disclosure; open it first.
-        page.click("summary:has-text('More details')")
-        page2.click("summary:has-text('More details')")
         page.fill("#usage_notes", "first edit")
         page.click("#entry-form button[type='submit']")
         page.wait_for_url(re.compile(r"/entries/[0-9a-f-]{8,}(\?.*)?$"))
         page2.fill("#usage_notes", "second stale edit")
         page2.click("#entry-form button[type='submit']")
-        expect(page2.locator("body")).to_contain_text("Stale edit conflict")
+        expect(page2.locator("body")).to_contain_text(
+            "This entry changed after you opened the page"
+        )
         assert page2.url.endswith("/edit")
         page2.close()
 
@@ -649,7 +648,7 @@ def test_settings_checkbox_save_reload(
         context.close()
 
 
-@pytest.mark.parametrize("mode", ["hub", "fetch", "owner_only"])
+@pytest.mark.parametrize("mode", ["hub", "fetch"])
 def test_entry_mode_checkbox_save_reload(
     live_site: tuple[str, FastAPI], browser: Browser, mode: str,
 ) -> None:
@@ -664,11 +663,11 @@ def test_entry_mode_checkbox_save_reload(
         entry_id = detail_url.rsplit("/", 1)[1]
         for enabled in (True, False):
             page.goto(detail_url + "/edit")
-            for value in ("hub", "fetch", "owner_only"):
-                page.locator(f"input[name='modes'][value='{value}']").uncheck()
-            # The form requires at least one mode; owner-only is mutually exclusive.
-            selected = mode if enabled else ("fetch" if mode == "hub" else "hub")
-            page.locator(f"input[name='modes'][value='{selected}']").check()
+            page.check("input[name='who'][value='all']")
+            # The form asks for at least one way to use the entry.
+            other = "fetch" if mode == "hub" else "hub"
+            page.check(f"input[name='modes'][value='{mode if enabled else other}']")
+            page.uncheck(f"input[name='modes'][value='{other if enabled else mode}']")
             with page.expect_navigation(wait_until="load"):
                 page.get_by_role("button", name="Save changes", exact=True).click()
             assert "/edit" not in page.url
@@ -698,14 +697,16 @@ def test_entry_agent_checkbox_save_reload(
         selector = f"input[name='allowed_token_ids'][value='{token.id}']"
         for enabled in (True, False):
             page.goto(detail_url + "/edit")
-            _open_disclosure(page, "disc-entry-access")
-            page.check("input[name='token_scope'][value='selected_only']")
+            page.check("input[name='who'][value='chosen']")
             page.locator(selector).set_checked(enabled)
             with page.expect_navigation(wait_until="load"):
                 page.get_by_role("button", name="Save changes", exact=True).click()
             page.goto(detail_url + "/edit")
             page.reload()
             expect(page.locator(selector)).to_be_checked(checked=enabled)
+            expect(page.locator(
+                f"input[name='who'][value='{'chosen' if enabled else 'none'}']"
+            )).to_be_checked()
             assert app.state.hub.vault.get_entry(entry_id).allowed_token_ids == (
                 [token.id] if enabled else []
             )

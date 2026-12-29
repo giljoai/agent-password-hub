@@ -1,0 +1,32 @@
+{# Step 4 of the Add entry page and the Edit page: who can use the entry, and how. #}
+  <section class="fact-card" id="step-access" aria-labelledby="step-who">
+    <h2 id="step-who"><span class="step">4</span>Who can use it</h2>
+    <p class="fact-line">You can change this at any time.</p>
+    <div class="fact-body">
+      {% set who = access.choice %}
+      <label class="choice"><input type="radio" name="who" value="none" {% if who == 'none' %}checked{% endif %}><span><strong>No tools</strong><small>No connected tool can use this entry. Safest start.</small></span></label>
+      <label class="choice"><input type="radio" name="who" value="all" {% if who == 'all' %}checked{% endif %}><span><strong>All tools</strong> <span class="pill pill-orange">Risky</span><small>Each tool that can use all entries, and each one you connect later.</small></span></label>
+      <label class="choice"><input type="radio" name="who" value="chosen" {% if who == 'chosen' %}checked{% endif %}><span><strong>Chosen tools</strong><small>Tick each tool that can use this entry.</small></span></label>
+      <p class="hint" id="owner-type-note" hidden>This type is for you only. No tool can ever use it.</p>
+      <div class="pick-list" id="entry-tokens" role="group" aria-label="Connected tools">
+        {% for tool in tools %}
+        <label class="pick-row"><input type="checkbox" name="allowed_token_ids" value="{{ tool.id }}" {% if tool.checked or tool.id in checked_token_ids|default([]) %}checked{% endif %}>
+          {{ tool_mark(tool) }}<span><strong>{{ tool.name }}</strong><small>{{ tool.client or 'Connected tool' }}{% if tool.state == 'expired' %} · ended{% endif %}{% if tool.blocked %} · A tick also adds this entry to the list of this tool.{% endif %}</small></span></label>
+        {% else %}
+        <p class="hint pick-empty">No tools connected yet. Save the entry with “No tools”, then <a href="/tokens">connect a tool</a>.</p>
+        {% endfor %}
+      </div>
+      <div id="how-used">
+        <h3 class="fact-sub">How they use it</h3>
+        <label class="choice"><input type="checkbox" name="modes" value="hub" data-mode="hub" {% if access.hub %}checked{% endif %}><span><strong>Through the hub</strong><small>The hub does the work. The agent never sees the secret. Safest.</small></span></label>
+        <label class="choice"><input type="checkbox" name="modes" value="fetch" data-mode="fetch" {% if access.fetch %}checked{% endif %}><span><strong>With a one-time link</strong><small>The agent gets the real secret one time, for a program that needs it. Leave this off if the hub can do the work.</small></span></label>
+        <label class="choice"><input type="checkbox" name="ask_first" value="1" {% if switches.ask_first %}checked{% endif %}><span><strong>Ask me first</strong><small>You allow each use on the website before the hub does it.</small></span></label>
+        <label class="choice" id="writes-choice"><input type="checkbox" name="allow_writes" value="1" {% if switches.allow_writes %}checked{% endif %}><span><strong>Let agents make changes</strong><small>Off: read only. On: agents can also create, change and delete at this service through the hub.</small></span></label>
+        {% if entry and entry.type == 'ssh_access' %}<label class="choice"><input type="checkbox" name="allow_sudo" value="1" {% if switches.allow_sudo %}checked{% endif %}><span><strong>Allow sudo</strong><small>Agents get every admin right that the passwordless sudo rule on the server gives.</small></span></label>{% endif %}
+        <div class="access-preview-block" id="access-preview-block">
+          <button type="button" class="btn-quiet" data-preview-access="/entries/preview-access" data-preview-kind="entry" data-preview-target="#access-preview-result"{% if entry %} data-entry-id="{{ entry.id }}" data-expected-revision="{{ entry.revision }}"{% else %} disabled{% endif %}>Check the real access</button>
+          <div id="access-preview-result" class="access-preview" aria-live="polite" hidden></div>
+        </div>
+      </div>
+    </div>
+  </section>

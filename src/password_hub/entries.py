@@ -331,6 +331,7 @@ class EntryStore:
         clear_allowed_token_ids: bool = False,
         fields: list[dict[str, Any]] | None = None,
         remove_fields: list[str] | None = None,
+        rename_fields: dict[str, str] | None = None,
         field_order: list[str] | None = None,
     ) -> Entry:
         if clear_environment and environment is not None:
@@ -402,6 +403,21 @@ class EntryStore:
                     conn.execute(
                         "DELETE FROM fields WHERE entry_id = ? AND label = ?", (entry_id, label)
                     )
+                # A renamed field keeps its id, value and older versions. In the rest of this
+                # update it already has its new name.
+                declared = {fs.label for fs in get_type(row["type"]).fields}
+                for label, new_label in (rename_fields or {}).items():
+                    if label not in existing_fields or label in declared or label in removals:
+                        raise ValidationError("Only a field that you added can get a new name")
+                    if not isinstance(new_label, str) or not new_label.strip():
+                        raise ValidationError("Give the field a name")
+                    if new_label in existing_fields or new_label in declared:
+                        raise ValidationError(f"This entry already has a field named {new_label}")
+                    conn.execute(
+                        "UPDATE fields SET label = ? WHERE id = ?",
+                        (new_label, existing_fields[label]["id"]),
+                    )
+                    existing_fields[new_label] = existing_fields.pop(label)
                 for f in new_fields:
                     label = f["label"]
                     if label in existing_fields:

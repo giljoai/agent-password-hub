@@ -74,6 +74,7 @@ from .maintenance_prompts import (
     maintenance_names,
 )
 from .models import AgentToken, Entry, Field, ImportProposal
+from .operations import bool_value
 from .owner_api import (
     KEY_FILE_EXPLANATION,
     KEY_FILE_LOCK_NOTE,
@@ -595,7 +596,6 @@ def help_page(request: Request) -> Response:
     if session is not None:
         ctx["csrf_token"] = session[2]
     ctx.update(_help_page_context())
-    ctx["no_expand_all"] = True
     return _render("help.html", ctx)
 
 
@@ -1145,7 +1145,6 @@ def _entry_form_context(
     draft_is_duplicate: bool = False,
     draft_modes: set[str] | None = None,
     draft_token_ids: list[str] | None = None,
-    draft_token_scope: str | None = None,
     draft_who: str | None = None,
     draft_writes: bool = False,
     draft_ask_first: bool = False,
@@ -1212,46 +1211,19 @@ def _entry_form_context(
             generate_exempt = {fs.label for fs in form_spec.fields if not fs.generate}
             spec_display_name = form_spec.display_name
             spec_guidance = form_spec.guidance
-    original_allowed_token_ids = ""
-    if entry is not None and entry.allowed_token_ids is not None:
-        active_ids = {t["id"] for t in _form_tokens(state)}
-        original_allowed_token_ids = ",".join(
-            tid for tid in entry.allowed_token_ids if tid in active_ids
-        )
-    # The scope radio starts from the stored restriction on edit and from the
-    # safe selected-only default on create; an error re-render keeps the
-    # choice the owner submitted.
-    if entry is not None:
-        token_scope = "all_active" if entry.allowed_token_ids is None else "selected_only"
-    else:
-        token_scope = draft_token_scope or "selected_only"
-    token_scope_summary = (
-        "All tools"
-        if token_scope == "all_active"
-        else "Chosen tools"
-    )
     ctx.update(
         {
             "catalog": catalog,
-            "tokens": _form_tokens(state),
             "entry": entry,
-            "entry_fields": _edit_form_fields(entry),
             "error": error,
             "source_warning": warning,
             "conflict": conflict,
             "environments": _ENVIRONMENTS,
-            "entry_modes": sorted(entry.allowed_modes) if entry is not None else [],
-            "entry_token_ids": list(entry.allowed_token_ids)
-            if entry is not None and entry.allowed_token_ids is not None
-            else [],
-            "has_token_limit": entry is not None and entry.allowed_token_ids is not None,
-            "token_scope": token_scope,
-            "token_scope_summary": token_scope_summary,
+            "type_icons": _TYPE_ICONS,
             "spec_guidance": spec_guidance,
             "spec_display_name": spec_display_name,
             "declared_required": declared_required,
             "generate_exempt": generate_exempt,
-            "original_allowed_token_ids": original_allowed_token_ids,
             "duplicate": duplicate,
             "draft_type": draft_type,
             "draft_custom": draft_custom,
@@ -1267,8 +1239,6 @@ def _entry_form_context(
     if entry is None:
         saved_tokens = state.vault.list_tokens()
         marks = _tool_marks(saved_tokens)
-        ctx["type_icons"] = _TYPE_ICONS
-        ctx["no_expand_all"] = True
         ctx["tools"] = [
             {
                 **marks[t.id],
@@ -1374,13 +1344,12 @@ def _resolve_entry_scope(
     stored: list[str] | None,
     stored_active: set[str],
 ) -> dict[str, Any]:
-    """Map the entry form's explicit token scope onto the storage kwargs.
+    """Map an explicit choice of tools onto the storage kwargs.
 
-    Shared by the edit path and the before-save preview so both describe the
-    same outcome. Explicit all-active is the only path that clears an existing
-    restriction; an unchanged selected subset preserves the stored restriction
-    verbatim, including revoked-only and empty ones; a legacy submission
-    without the scope marker never widens a restriction.
+    Shared by the save paths and the before-save preview so both describe the
+    same outcome. "All active" is the only choice that clears a restriction. An
+    unchanged list keeps the stored restriction as it is, also when it names
+    only revoked tokens or nobody.
     """
     if scope == "all_active":
         if checked:
@@ -1388,16 +1357,9 @@ def _resolve_entry_scope(
                 "Choose either all active tokens or a selected list, not both"
             )
         return {"clear_allowed_token_ids": True}
-    if scope == "selected_only":
-        if stored is not None and set(checked) == stored_active:
-            return {}  # untouched: keep the stored restriction exactly as-is
-        return {"allowed_token_ids": checked}
-    if stored is not None:
-        # Older forms can still save entry fields without changing a restriction.
+    if stored is not None and set(checked) == stored_active:
         return {}
-    if checked:
-        return {"allowed_token_ids": checked}
-    return {}
+    return {"allowed_token_ids": checked}
 
 
 def _add_to_fixed_lists(state: HubState, entry_id: str, tool_ids: list[str]) -> None:
@@ -1556,7 +1518,6 @@ def create_entry_submit(request: Request, form: FormDep) -> Response:
             draft_is_duplicate=bool(form.get("duplicate_draft")),
             draft_modes=set(_form_values(form, "modes")) or None,
             draft_token_ids=_form_values(form, "allowed_token_ids") or None,
-            draft_token_scope=str(form.get("token_scope", "") or "") or None,
             draft_who=who if who in {"none", "all", "chosen"} else None,
             draft_writes=form.get("allow_writes") == "1",
             draft_ask_first=form.get("ask_first") == "1",
@@ -1762,7 +1723,6 @@ def _entry_detail_context(
             "environments": sorted(
                 {*_ENVIRONMENTS, *([entry.environment] if entry.environment else [])}
             ),
-            "no_expand_all": True,
             "change": change,
             "change_field": request.query_params.get("field", ""),
             "error": error,
@@ -1854,50 +1814,57 @@ def describe_entry_submit(request: Request, entry_id: str, form: FormDep) -> Res
     return _entry_change(request, entry_id, form, "description", change, "description_saved")
 
 
+def _access_change(state: HubState, current: Entry, form: Any) -> dict[str, Any]:
+    """Who can use the entry, and how. For the access card and the Edit page."""
+    who = str(form.get("who", ""))
+    if who not in {"none", "all", "chosen"}:
+        raise ValidationError("Choose who can use this entry")
+    if who == "none":
+        if is_owner_only_entry(current.type, current.allowed_modes):
+            return {}  # already closed to every tool
+        # An empty list closes the entry to every tool. The owner can still test it.
+        return {"allowed_token_ids": []}
+    modes = set(_form_values(form, "modes")) & {"hub", "fetch"}
+    if not modes:
+        raise ValidationError("Choose how the tools use this entry")
+    kwargs: dict[str, Any] = {"allowed_modes": modes, "fields": []}
+    ask = form.get("ask_first") == "1"
+    if ask or needs_approval(current):
+        kwargs["fields"].append(_switch(ASK_FIRST_FIELD, ask))
+    if current.type == "api_key_or_token":
+        kwargs["fields"].append(_switch("allow_writes", form.get("allow_writes") == "1"))
+    if who == "all":
+        kwargs["clear_allowed_token_ids"] = True
+        return kwargs
+    original_raw = str(form.get("original_allowed_token_ids") or "")
+    original = {tid for tid in original_raw.split(",") if tid}
+    checked = _form_values(form, "allowed_token_ids")
+    kwargs.update(
+        _resolve_entry_scope(
+            scope="selected_only",
+            checked=checked,
+            stored=current.allowed_token_ids,
+            stored_active=original,
+        )
+    )
+    # A tool that the owner ticks now, and that has its own fixed list, gets this entry
+    # on that list too. A tool that was ticked already keeps its list as the owner set it.
+    live = {t.id for t in state.vault.list_tokens() if token_state(t) != "revoked"}
+    newly = set(checked) - set(current.allowed_token_ids or [])
+    kwargs["add_to_tools"] = [tid for tid in checked if tid in live and tid in newly]
+    return kwargs
+
+
+def _switch(label: str, on: bool) -> dict[str, Any]:
+    return {"label": label, "kind": "plain", "value": "true" if on else "false"}
+
+
 @router.post("/entries/{entry_id}/access")
 def entry_access_submit(request: Request, entry_id: str, form: FormDep) -> Response:
     """Who can use the entry: no tools, all tools or a chosen list, and how."""
 
     def change(state: HubState, current: Entry) -> dict[str, Any]:
-        who = str(form.get("who", ""))
-        if who not in {"none", "all", "chosen"}:
-            raise ValidationError("Choose who can use this entry")
-        if who == "none":
-            # An empty list closes the entry to every tool. The owner can still test it.
-            return {"allowed_token_ids": []}
-        modes = set(_form_values(form, "modes")) & {"hub", "fetch"}
-        if not modes:
-            raise ValidationError("Choose how the tools use this entry")
-        kwargs: dict[str, Any] = {"allowed_modes": modes}
-        ask = form.get("ask_first") == "1"
-        kwargs["fields"] = (
-            [{"label": ASK_FIRST_FIELD, "kind": "plain", "value": "true" if ask else "false"}]
-            if ask or needs_approval(current)
-            else []
-        )
-        if current.type == "api_key_or_token":
-            writes = "true" if form.get("allow_writes") == "1" else "false"
-            kwargs["fields"].append({"label": "allow_writes", "kind": "plain", "value": writes})
-        if who == "all":
-            kwargs["clear_allowed_token_ids"] = True
-            return kwargs
-        original_raw = str(form.get("original_allowed_token_ids") or "")
-        original = {tid for tid in original_raw.split(",") if tid}
-        checked = _form_values(form, "allowed_token_ids")
-        kwargs.update(
-            _resolve_entry_scope(
-                scope="selected_only",
-                checked=checked,
-                stored=current.allowed_token_ids,
-                stored_active=original,
-            )
-        )
-        # A tool that the owner ticks now, and that has its own fixed list, gets this entry
-        # on that list too. A tool that was ticked already keeps its list as the owner set it.
-        live = {t.id for t in state.vault.list_tokens() if token_state(t) != "revoked"}
-        newly = set(checked) - set(current.allowed_token_ids or [])
-        kwargs["add_to_tools"] = [tid for tid in checked if tid in live and tid in newly]
-        return kwargs
+        return _access_change(state, current, form)
 
     return _entry_change(request, entry_id, form, "access", change, "access_saved")
 
@@ -1916,6 +1883,11 @@ def _detail_fields(entry: Entry) -> list[dict[str, Any]]:
         for field in _edit_form_fields(entry)
         if field.kind == "plain" and field.label not in elsewhere
     ]
+
+
+def _same_text(sent: str, stored: str) -> bool:
+    """A browser sends each line end as CRLF, whatever the stored text has."""
+    return sent.replace("\r\n", "\n") == stored.replace("\r\n", "\n")
 
 
 def _custom_fields_from(form: Any, taken: set[str]) -> list[dict[str, Any]]:
@@ -1956,7 +1928,7 @@ def entry_details_submit(request: Request, entry_id: str, form: FormDep) -> Resp
                 continue
             if raw == "" and field["label"] not in stored:
                 continue  # an optional field that was never filled in
-            if raw != field["value"]:
+            if not _same_text(raw, field["value"]):
                 fields.append({"label": field["label"], "kind": "plain", "value": raw})
         # Connection settings have their own card; a field of the owner's own cannot set them.
         elsewhere = _shown_elsewhere(current.type)
@@ -2010,6 +1982,97 @@ def add_secret_submit(request: Request, entry_id: str, form: FormDep) -> Respons
     return _entry_change(request, entry_id, form, "add_secret", change, "secret_added")
 
 
+# These have a switch in step 4 of the Edit page.
+_SWITCH_FIELDS = {ASK_FIRST_FIELD, "allow_writes", "allow_sudo"}
+
+
+def _edit_page(
+    state: HubState,
+    csrf: str,
+    entry: Entry,
+    *,
+    error: str | None = None,
+    conflict: bool = False,
+    draft: Any = None,
+) -> dict[str, Any]:
+    """The Edit page: the Add entry page, filled with what is stored.
+
+    ``draft`` is a form the hub refused. Its texts and choices come back, so the owner
+    does not type them again. Field values never do: one of them can be a secret.
+    """
+    ctx = _entry_form_context(
+        state,
+        title=f"Edit {entry.name}",
+        csrf=csrf,
+        entry=entry,
+        error=error,
+        conflict=conflict,
+        warning=" ".join(_plain_warnings(entry)) or None,
+        draft_custom=_draft_custom_rows(draft) if draft is not None else None,
+    )
+    specs = {fs.label: fs for fs in get_type(entry.type).fields}
+    views = [
+        {
+            "index": index,
+            "label": field.label,
+            "title": _field_title(field.label),
+            "kind": field.kind,
+            "value": _decode_value(field.value) if field.kind == "plain" else "",
+            "has_value": field.has_value,
+            "description": field.description,
+            "hint": _FIELD_HINTS.get(field.label, specs[field.label].description)
+            if field.label in specs
+            else "",
+            "required": field.label in specs and specs[field.label].required,
+            "own": field.label not in specs,
+        }
+        for index, field in enumerate(_edit_form_fields(entry), start=1)
+        if field.label not in _SWITCH_FIELDS
+    ]
+    order = {label: position for position, label in enumerate(specs)}
+    access = _entry_access_view(state, entry)
+    text = {
+        "name": entry.name,
+        "description": entry.description,
+        "aliases": "\n".join(entry.aliases),
+        "usage_notes": entry.usage_notes,
+        "environment": entry.environment or "",
+    }
+    switches = {
+        "ask_first": needs_approval(entry),
+        "allow_writes": bool_value(entry, "allow_writes", default=False),
+        "allow_sudo": bool_value(entry, "allow_sudo", default=False),
+    }
+    revision = entry.revision
+    if draft is not None:
+        text = {key: str(draft.get(key, value) or "") for key, value in text.items()}
+        # The revision the owner saw: a change made meanwhile is still found on the next save.
+        with contextlib.suppress(ValidationError):
+            revision = _form_int(draft, "expected_revision", revision)
+    if draft is not None and draft.get("who") in {"none", "all", "chosen"}:
+        access["choice"] = draft.get("who")
+        ticked = set(_form_values(draft, "allowed_token_ids"))
+        for tool in access["tools"]:
+            tool["checked"] = tool["id"] in ticked
+        modes = _form_values(draft, "modes")
+        access.update(hub="hub" in modes, fetch="fetch" in modes)
+        switches = {label: draft.get(label) == "1" for label in switches}
+    ctx.update(
+        {
+            "is_edit": True,
+            "typed_fields": sorted(
+                (f for f in views if not f["own"]), key=lambda f: order[str(f["label"])]
+            ),
+            "own_fields": [f for f in views if f["own"]],
+            "access": access,
+            "text": text,
+            "switches": switches,
+            "revision": revision,
+        }
+    )
+    return ctx
+
+
 @router.get("/entries/{entry_id}/edit")
 def edit_entry_page(request: Request, entry_id: str) -> Response:
     session = _session(request)
@@ -2020,14 +2083,60 @@ def edit_entry_page(request: Request, entry_id: str) -> Response:
         entry = state.vault.get_entry(entry_id, reveal_secrets=False)
     except HubError as exc:
         return _error_page(request, exc.message, _status(exc, 404))
-    ctx = _entry_form_context(state, title=f"Edit {entry.name}", csrf=csrf, entry=entry)
-    ctx["is_edit"] = True
-    ctx["source_warning"] = " ".join(_plain_warnings(entry)) or None
-    return _render("entry_form.html", ctx)
+    return _render("entry_form.html", _edit_page(state, csrf, entry))
+
+
+def _edited_fields(
+    form: Any, current: Entry
+) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+    """What the Edit page changes in the fields: new values, new names, and removals.
+
+    A field that the form does not send stays as it is. So does an empty secret.
+    """
+    declared = {fs.label for fs in get_type(current.type).fields}
+    stored = {field.label for field in current.fields}
+    reserved = declared | _shown_elsewhere(current.type) | _SWITCH_FIELDS
+    removed = _form_values(form, "remove_fields")
+    if not set(removed) <= stored - declared - _SWITCH_FIELDS:
+        raise ValidationError("Only a field that you added can be removed")
+    fields: list[dict[str, Any]] = []
+    renames: dict[str, str] = {}
+    for field in _edit_form_fields(current):
+        old = field.label
+        if old in removed or old in _SWITCH_FIELDS:
+            continue
+        label = old
+        new_name = form.get(f"rename__{old}")
+        if isinstance(new_name, str) and new_name.strip() != old:
+            label = new_name.strip()
+            if label in reserved:
+                raise ValidationError(f"The hub uses the name {label} itself. Choose another one")
+            renames[old] = label
+        payload: dict[str, Any] = {"label": label, "kind": field.kind}
+        description = form.get(f"desc__edit__{old}")
+        if isinstance(description, str):
+            payload["description"] = description
+        upload = form.get(f"file__edit__{old}")
+        raw = form.get(f"field__edit__{old}")
+        if isinstance(upload, StarletteUploadFile) and upload.filename:
+            payload["value"] = upload.file.read() or None
+        elif isinstance(raw, str) and (
+            raw != "" if field.kind == "secret" else not _same_text(raw, _decode_value(field.value))
+        ):
+            payload["value"] = raw
+        if payload.get("value") is None:
+            payload.pop("value", None)
+            if old not in stored:
+                continue  # an optional field that is still empty
+        fields.append(payload)
+    taken = stored | set(renames.values()) | reserved
+    fields += _custom_fields_from(form, taken)
+    return fields, renames, removed
 
 
 @router.post("/entries/{entry_id}/edit")
 def edit_entry_submit(request: Request, entry_id: str, form: FormDep) -> Response:
+    """The whole entry in one save: name, fields, secrets and who can use it."""
     session = _session(request)
     if session is None:
         return _redirect("/sign-in")
@@ -2035,138 +2144,44 @@ def edit_entry_submit(request: Request, entry_id: str, form: FormDep) -> Respons
     try:
         _check_form_csrf(request, state, token, form)
         current = state.vault.get_entry(entry_id, reveal_secrets=False)
-        expected_revision = _form_int(form, "expected_revision", 0)
-        fields_payload: list[dict[str, Any]] = []
-        remove_fields = _form_values(form, "remove_fields")
-        for field in current.fields:
-            if field.label in remove_fields:
-                continue
-            upload = form.get(f"file__edit__{field.label}")
-            if isinstance(upload, StarletteUploadFile) and upload.filename:
-                data = upload.file.read()
-                if data:
-                    fields_payload.append(
-                        _parse_field_payload(field.label, field.kind, data, field.description)
-                    )
-                    continue
-            raw = form.get(f"field__edit__{field.label}")
-            text = str(raw) if isinstance(raw, str) else ""
-            description = str(form.get(f"desc__edit__{field.label}", field.description) or "")
-            if field.kind == "secret":
-                if text == "":
-                    fields_payload.append(
-                        {
-                            "label": field.label,
-                            "kind": "secret",
-                            "description": description,
-                        }
-                    )
-                else:
-                    fields_payload.append(
-                        _parse_field_payload(field.label, "secret", text, description)
-                    )
-            else:
-                fields_payload.append(
-                    _parse_field_payload(field.label, "plain", text, description)
-                )
-        known_labels = {field.label for field in current.fields}
-        for type_field in get_type(current.type).fields:
-            if type_field.label in known_labels:
-                continue
-            raw = form.get(f"field__edit__{type_field.label}")
-            text = str(raw) if isinstance(raw, str) else ""
-            if text == "":
-                continue
-            description = str(
-                form.get(f"desc__edit__{type_field.label}", type_field.description) or ""
-            )
-            fields_payload.append(
-                _parse_field_payload(type_field.label, type_field.kind, text, description)
-            )
-        labels = _form_list(form, "custom_label")
-        kinds = _form_list(form, "custom_kind")
-        values = _form_list(form, "custom_value")
-        descs = _form_list(form, "custom_desc")
-        for idx in range(max(len(labels), len(kinds), len(values), len(descs))):
-            label = labels[idx].strip() if idx < len(labels) else ""
-            value = values[idx] if idx < len(values) else ""
-            if not label and not value:
-                continue
-            if not label:
-                raise ValidationError("Custom field needs a label")
-            if any(existing["label"] == label for existing in fields_payload):
-                raise ValidationError(f"Duplicate field label: {label}")
-            kind = _custom_kind(kinds[idx] if idx < len(kinds) else None)
-            desc = descs[idx] if idx < len(descs) else ""
-            fields_payload.append(_parse_field_payload(label, kind, value, desc))
-        modes = set(_form_values(form, "modes"))
-        if not modes:
-            raise ValidationError("Choose at least one allowed use mode")
-        allowed_tokens = _form_values(form, "allowed_token_ids")
+        fields, renames, removed = _edited_fields(form, current)
         environment = str(form.get("environment", "")).strip()
         kwargs: dict[str, Any] = {
-            "expected_revision": expected_revision,
+            "expected_revision": _form_int(form, "expected_revision", 0),
             "name": str(form.get("name", "")).strip(),
             "aliases": _split_aliases(str(form.get("aliases", ""))),
             "description": str(form.get("description", "")),
             "usage_notes": str(form.get("usage_notes", "")),
-            "allowed_modes": modes,
-            "fields": fields_payload,
-            "remove_fields": remove_fields,
+            "rename_fields": renames,
+            "remove_fields": removed,
+            "field_order": _parse_field_order(form),
         }
-        if environment:
-            kwargs["environment"] = environment
-        else:
-            kwargs["clear_environment"] = True
-        # The scope radio decides the restriction. Explicit all-active is the
-        # only path that clears it; an unchanged selected subset preserves the
-        # stored restriction verbatim (including revoked-only and empty ones);
-        # a legacy submission without the marker never widens.
-        scope_raw = str(form.get("token_scope", "") or "")
-        if scope_raw and scope_raw not in {"selected_only", "all_active"}:
-            raise ValidationError("Choose which tools may use this entry")
-        original_raw = str(form.get("original_allowed_token_ids") or "")
-        original_active = {tid for tid in original_raw.split(",") if tid}
-        kwargs.update(
-            _resolve_entry_scope(
-                scope=scope_raw,
-                checked=allowed_tokens,
-                stored=current.allowed_token_ids,
-                stored_active=original_active,
-            )
-        )
-        field_order = _parse_field_order(form)
-        if field_order is not None:
-            kwargs["field_order"] = field_order
-        entry = state.vault.update_entry(entry_id, **kwargs)
-    except ConflictError as exc:
-        fresh = state.vault.get_entry(entry_id, reveal_secrets=False)
-        ctx = _entry_form_context(
-            state,
-            title=f"Edit {fresh.name}",
-            csrf=csrf,
-            entry=fresh,
-            error=exc.message,
-            conflict=True,
-            draft_custom=_draft_custom_rows(form),
-        )
-        ctx["is_edit"] = True
-        return _render("entry_form.html", ctx, status_code=409)
+        kwargs.update({"environment": environment} if environment else {"clear_environment": True})
+        add_to_tools: list[str] = []
+        if form.get("who") is not None:  # without the choice, the access stays as it is
+            access = _access_change(state, current, form)
+            fields += access.pop("fields", [])
+            add_to_tools = access.pop("add_to_tools", [])
+            kwargs.update(access)
+            if current.type == "ssh_access" and form.get("who") != "none":
+                fields.append(_switch("allow_sudo", form.get("allow_sudo") == "1"))
+        if kwargs["field_order"] is not None:
+            # The switches are fields too, but the page has no row for them. They go last.
+            labels = {f.label for f in current.fields} | {f["label"] for f in fields}
+            kwargs["field_order"] += sorted(labels & _SWITCH_FIELDS)
+        with state.vault.change():  # the entry and the tool lists change together or not at all
+            entry = state.vault.update_entry(entry_id, fields=fields, **kwargs)
+            _add_to_fixed_lists(state, entry_id, add_to_tools)
     except HubError as exc:
         try:
             fresh = state.vault.get_entry(entry_id, reveal_secrets=False)
         except HubError:
             return _error_page(request, exc.message, _status(exc, 404))
-        ctx = _entry_form_context(
-            state,
-            title=f"Edit {fresh.name}",
-            csrf=csrf,
-            entry=fresh,
-            error=exc.message,
-            draft_custom=_draft_custom_rows(form),
+        stale = isinstance(exc, ConflictError)
+        ctx = _edit_page(
+            state, csrf, fresh, error=exc.message, conflict=stale, draft=None if stale else form
         )
-        ctx["is_edit"] = True
-        return _render("entry_form.html", ctx, status_code=_status(exc))
+        return _render("entry_form.html", ctx, status_code=409 if stale else _status(exc))
     notice = "updated_warning" if _plain_warnings(entry) else "updated"
     return _redirect(f"/entries/{entry_id}?notice={notice}")
 
@@ -3202,7 +3217,6 @@ def _approvals_page(
             "waiting": [_approval_view(item) for item in state.approvals.waiting()],
             "recent": [_approval_view(item) for item in state.approvals.recent()],
             "error": error,
-            "no_expand_all": True,
         }
     )
     return _render("approvals.html", ctx, status_code=code)
@@ -3482,7 +3496,6 @@ def settings_page(request: Request) -> Response:
     ctx["retired_count"] = sum(
         1 for entry in state.vault.list_entries(include_retired=True) if entry.state == "retired"
     )
-    ctx["no_expand_all"] = True
     return _render("settings.html", ctx)
 
 
@@ -3629,7 +3642,6 @@ def _settings_error(
     ctx["retired_count"] = sum(
         1 for entry in state.vault.list_entries(include_retired=True) if entry.state == "retired"
     )
-    ctx["no_expand_all"] = True
     return _render("settings.html", ctx, status_code=status_code)
 
 
@@ -3753,7 +3765,6 @@ def import_propose_submit(request: Request, form: FormDep) -> Response:
             "import_types": all_types(),
             "count": len(preview),
             "skipped_files": skipped_files,
-            "no_expand_all": True,
         }
     )
     return _render("import_preview.html", ctx)

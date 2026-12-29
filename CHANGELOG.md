@@ -5,6 +5,15 @@ Versions follow the `pyproject.toml` version; the project is a self-hosted,
 single-owner credential service for private LANs and publishes nothing
 automatically.
 
+## 1.0.0rc5 — community release candidate, 2026-12-29
+
+- **One Edit page for each entry.** The **Edit** button opens a page that looks like
+  "Add an entry", filled with what is saved: name, description, fields, secrets and who can
+  use it. One save changes all of it. A saved secret stays hidden and stays the same if you
+  leave it empty. Only the type is fixed.
+- A field that you added can get a new name. It keeps its value and its older versions.
+- Fixed: a value of more than one line could lose its line ends when another detail was saved.
+
 ## 1.0.0rc4 — community release candidate, 2026-12-29
 
 - README and CONTRIBUTING: say plainly that this is a simple LAN tool, that hardening is

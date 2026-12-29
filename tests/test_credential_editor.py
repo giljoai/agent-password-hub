@@ -45,9 +45,7 @@ NEW_SECRET = "SYNTH_EDITOR_NEW_112233445566"
 CSRF = "X-CSRF-Token"
 ALLOWED_DISCLOSURE_IDS = {
     "disc-entry-details",
-    "disc-entry-access",
     "disc-entry-custom",
-    "disc-entry-custom-edit",
     "disc-entry-metadata",
     "disc-ssh-import",
     "disc-ssh-templates",
@@ -157,7 +155,8 @@ class _FormParser(HTMLParser):
         if tag == "textarea" and self._textarea_name is not None:
             if not self._textarea_disabled:
                 self.form.pairs.append(
-                    (self._textarea_name, "".join(self._textarea_data))
+                    # As a browser does: the first line end after the tag is not part of it.
+                    (self._textarea_name, "".join(self._textarea_data).removeprefix("\n"))
                 )
             self._textarea_name = None
             self._textarea_data = []
@@ -477,6 +476,8 @@ def test_owner_only_reveal_requires_auth_csrf_and_fresh_reauth(tmp_path: Path) -
             )
             for bad_mode in ("hub", "fetch"):
                 edit = _form(client.get(f"/entries/{created.id}/edit").text)
+                assert _values(edit, "who") == ["none"]
+                _set(edit, "who", "all")
                 _set(edit, "modes", [bad_mode])
                 rejected = _post(client, f"/entries/{created.id}/edit", edit)
                 assert rejected.status_code == 400
@@ -1240,20 +1241,17 @@ def test_browser_friendly_badges_guidance_and_owner_only_edit_limits(
 
         page.goto(f"{base}/entries/{sudo.id}/edit")
         page.wait_for_load_state("load")
-        # Friendly display name is shown while JS keeps the canonical type for
-        # guidance and owner-only limits.
-        expect(page.locator("#entry_type")).to_have_value("Sudo / Linux admin")
+        expect(page.locator("#entry-type-name")).to_have_text("Sudo / Linux admin")
         expect(page.locator("#type-guidance")).to_contain_text("passwordless sudo")
-        assert page.locator(".badge-required").count() >= 2
-        assert page.locator(".badge-optional").count() >= 1
-        assert page.locator(".badge-kind-secret").count() >= 1
-        assert page.locator(".badge-kind-plain").count() >= 1
+        # The same fields as on the Add page: two the browser asks for, one in More fields.
+        # A saved secret is never asked for again.
+        expect(page.locator("#entry-form [data-field] [required]")).to_have_count(2)
+        expect(page.locator(".more-fields [data-field='ip_address']")).to_have_count(1)
+        expect(page.locator("[data-field='account'] label")).to_contain_text("not secret")
         # Usage-notes hint stays advisory.
         usage_hint = page.locator("#usage_notes").locator(
             "xpath=ancestor::div[contains(@class,'field')][1]"
         )
-        if page.locator("#disc-entry-details").get_attribute("open") is None:
-            page.locator("#disc-entry-details summary").click()
         hint_text = usage_hint.inner_text().lower()
         assert re.search(r"\badvi[cs](e|ory)\b", hint_text)
         assert re.search(r"(not|never)[^.]{0,60}permission", hint_text)
@@ -1266,8 +1264,7 @@ def test_browser_friendly_badges_guidance_and_owner_only_edit_limits(
         assert page.locator(".field-block .badge").count() == 0
         assert CANARY not in page.content()
 
-        # Owner-only type on the edit form: JS hides/disables hub and fetch so
-        # a friendly display value cannot accidentally drop the hard limits.
+        # Owner-only type on the edit form: "No tools" is the only choice.
         owner_only = app.state.hub.vault.create_entry(
             name="Browser Owner Only",
             entry_type="website_login",
@@ -1279,12 +1276,13 @@ def test_browser_friendly_badges_guidance_and_owner_only_edit_limits(
         )
         page.goto(f"{base}/entries/{owner_only.id}/edit")
         page.wait_for_load_state("load")
-        expect(page.locator("#entry_type")).to_have_value("Website login")
-        expect(page.locator("input[name='modes'][value='owner_only']")).to_be_checked()
-        expect(page.locator("input[name='modes'][value='owner_only']")).to_be_visible()
-        expect(page.locator("input[name='modes'][value='hub']")).to_be_hidden()
-        expect(page.locator("input[name='modes'][value='fetch']")).to_be_hidden()
-        expect(page.locator("#disc-entry-access")).to_be_hidden()
+        expect(page.locator("#entry-type-name")).to_have_text("Website login")
+        expect(page.locator("input[name='who'][value='none']")).to_be_checked()
+        for who in ("all", "chosen"):
+            expect(page.locator(f"input[name='who'][value='{who}']")).to_be_hidden()
+        for mode in ("hub", "fetch"):
+            expect(page.locator(f"input[name='modes'][value='{mode}']")).to_be_hidden()
+        expect(page.locator("#owner-type-note")).to_be_visible()
         assert CANARY not in page.content()
     finally:
         context.close()

@@ -94,9 +94,6 @@
   {% if error and not error_in_card %}
   <div class="alert alert-error" role="alert"><span class="mdi mdi-alert-circle-outline" aria-hidden="true"></span> {{ error }}</div>
   {% endif %}
-  {% if active != 'tokens' and not no_expand_all %}<div id="disclosure-toolbar" hidden>
-    <button type="button" class="btn btn-secondary btn-sm" id="expand-all" disabled aria-expanded="false">Expand all</button>
-  </div>{% endif %}
   {% block content %}{% endblock %}
 </main>
 <footer class="footer">

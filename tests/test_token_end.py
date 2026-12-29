@@ -822,9 +822,9 @@ def test_pages(hub: Hub, clock: Clock) -> None:
     assert "The tool has no access until you set a new end date." in ended
     # The entry form keeps an expired token that the owner chose, and names its state.
     form = client.get(f"/entries/{entry.id}/edit").text
-    assert "asks (expired)" in form and f'value="{asked.id}" checked' in form
+    row = form[form.index(f'value="{asked.id}" checked'):]
+    assert " · ended" in row[:row.index("</label>")]
     assert f'name="original_allowed_token_ids" value="{asked.id}"' in form
-    assert "tokens that are all revoked" not in form
     # It cannot create entries now, so the Add entry page does not offer it.
     assert "No connected tool can add entries yet" in client.get("/entries/new").text
     preview = client.get(f"/entries/{entry.id}").text

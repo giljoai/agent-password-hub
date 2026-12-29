@@ -29,9 +29,7 @@ CANARY = "SYNTH_CANARY_SECRET_VALUE_9f8e7d6c5b4a"
 
 ALLOWED_DISCLOSURE_IDS = {
     "disc-entry-details",
-    "disc-entry-access",
     "disc-entry-custom",
-    "disc-entry-custom-edit",
     "disc-entry-metadata",
     "disc-ssh-import",
     "disc-ssh-templates",
@@ -125,78 +123,50 @@ def _disclosure_states(page: Page) -> dict[str, bool]:
     return states
 
 
-def _open_edit(page: Page, base: str, app: FastAPI) -> None:
-    """The long edit form still folds its rare parts, so it carries these checks."""
+def _open_ssh(page: Page, base: str, app: FastAPI) -> None:
+    """The Connection card of an SSH entry folds its rare parts, so it carries these checks."""
     entry = app.state.hub.vault.create_entry(
-        name="Fold-out probe", entry_type="other",
-        fields=[{"label": "note", "kind": "plain", "value": "Synthetic"}],
+        name="Fold-out probe", entry_type="ssh_access",
+        fields=[
+            {"label": "host", "kind": "plain", "value": "host.example.test"},
+            {"label": "username", "kind": "plain", "value": "synthetic"},
+            {"label": "private_key", "kind": "secret", "value": CANARY},
+        ],
     )
-    page.goto(f"{base}/entries/{entry.id}/edit")
+    page.goto(f"{base}/entries/{entry.id}?change=connection")
+    page.wait_for_load_state("load")
 
 
-def test_keyboard_expand_all_and_reload(
-    live_site: tuple[str, FastAPI], browser: Browser
-) -> None:
+def test_keyboard_and_reload(live_site: tuple[str, FastAPI], browser: Browser) -> None:
     base, app = live_site
     context, page = _new_page(browser)
     try:
         _setup_and_sign_in(page, base)
-        _open_edit(page, base, app)
-        page.wait_for_load_state("load")
-
-        # Expand all is hidden and disabled until app.js binds, then usable.
-        expect(page.locator("#expand-all")).to_be_visible()
-        expect(page.locator("#expand-all")).to_be_enabled()
-        assert page.locator("#expand-all").get_attribute("aria-expanded") == "false"
-
+        _open_ssh(page, base, app)
         # Keyboard: focus the summary and toggle with Enter, then Space.
-        summary = page.locator("summary:has-text('More details')")
+        section = page.locator("#disc-ssh-run")
+        summary = section.locator("summary")
         summary.focus()
         page.keyboard.press("Enter")
-        expect(page.locator("#disc-entry-details")).to_have_attribute("open", "")
+        expect(section).to_have_attribute("open", "")
         page.keyboard.press("Enter")
-        expect(page.locator("#disc-entry-details")).not_to_have_attribute("open", "")
+        expect(section).not_to_have_attribute("open", "")
         summary.focus()
-        page.keyboard.press("Space")
-        expect(page.locator("#disc-entry-details")).to_have_attribute("open", "")
-
-        # Expand all opens displayed disclosures without touching hidden types.
-        page.click("#expand-all")
-        states = _disclosure_states(page)
-        assert states == {
-            "disc-entry-details": True,
-            "disc-entry-access": True,
-            "disc-entry-custom-edit": True,
-        }
-        assert page.locator("#expand-all").inner_text() == "Collapse all"
-        expect(page.locator("#expand-all")).to_have_attribute("aria-expanded", "true")
-        summary.click()
-        expect(page.locator("#expand-all")).to_have_text("Expand all")
-        summary.click()
-        page.click("#expand-all")
-        states = _disclosure_states(page)
-        assert states and not any(states.values())
-        assert page.locator("#expand-all").inner_text() == "Expand all"
-
-        # Presentation state persists across reloads for fixed sections only.
-        page.locator("#disc-entry-details summary").click()
-        page.wait_for_function(
-            "() => JSON.parse(localStorage.getItem('gph-disclosures') || '{}')"
-            "['disc-entry-details'] === true"
-        )
-        page.reload()
-        page.wait_for_load_state("load")
-        expect(page.locator("#disc-entry-details")).to_have_attribute("open", "")
-
-        # Closing again persists the closed state too.
-        page.locator("#disc-entry-details summary").click()
-        page.wait_for_function(
-            "() => JSON.parse(localStorage.getItem('gph-disclosures') || '{}')"
-            "['disc-entry-details'] === false"
-        )
-        page.reload()
-        page.wait_for_load_state("load")
-        expect(page.locator("#disc-entry-details")).not_to_have_attribute("open", "")
+        # Presentation state persists across reloads, open and closed.
+        for state in ("true", "false"):
+            summary.focus()
+            page.keyboard.press("Space")
+            page.wait_for_function(
+                "() => String(JSON.parse(localStorage.getItem('gph-disclosures') || '{}')"
+                f"['disc-ssh-run']) === '{state}'"
+            )
+            page.reload()
+            page.wait_for_load_state("load")
+            if state == "true":
+                expect(section).to_have_attribute("open", "")
+            else:
+                expect(section).not_to_have_attribute("open", "")
+        assert _disclosure_states(page)["disc-ssh-run"] is False
     finally:
         context.close()
 
@@ -211,31 +181,30 @@ def test_poisoned_storage_keys_are_ignored(
             """
             try {
               localStorage.setItem('gph-disclosures', JSON.stringify({
-                'disc-entry-details': 'not-a-boolean',
+                'disc-ssh-run': 'not-a-boolean',
                 'row-7': true,
                 'disc-fake-section': true,
-                'disc-entry-access': true
+                'disc-ssh-import': true
               }));
             } catch (err) { /* ignore */ }
             """
         )
         _setup_and_sign_in(page, base)
-        _open_edit(page, base, app)
-        page.wait_for_load_state("load")
+        _open_ssh(page, base, app)
         # Valid boolean for a fixed id is restored; everything else is dropped,
         # including unknown disc-* ids that are not in the allowlist.
-        expect(page.locator("#disc-entry-access")).to_have_attribute("open", "")
-        expect(page.locator("#disc-entry-details")).not_to_have_attribute("open", "")
+        expect(page.locator("#disc-ssh-import")).to_have_attribute("open", "")
+        expect(page.locator("#disc-ssh-run")).not_to_have_attribute("open", "")
         # The next toggle rewrites the stored state without the junk keys.
-        page.locator("#disc-entry-details summary").click()
+        page.locator("#disc-ssh-run summary").click()
         page.wait_for_function(
             "() => { try { return JSON.parse(localStorage.getItem('gph-disclosures') || '{}')"
-            "['disc-entry-details'] === true; } catch (err) { return false; } }"
+            "['disc-ssh-run'] === true; } catch (err) { return false; } }"
         )
         stored = page.evaluate("() => localStorage.getItem('gph-disclosures') || '{}'")
         assert "row-7" not in stored
         assert "disc-fake-section" not in stored
-        assert "disc-entry-details" in stored
+        assert "disc-ssh-run" in stored
     finally:
         context.close()
 
@@ -250,24 +219,26 @@ def test_server_error_force_open_beats_stored_closed(
             """
             try {
               localStorage.setItem(
-                'gph-disclosures', JSON.stringify({'disc-entry-access': false}));
+                'gph-disclosures', JSON.stringify({'disc-entry-details': false}));
             } catch (err) { /* ignore */ }
             """
         )
         _setup_and_sign_in(page, base)
-        # Rename one entry to the name of another: the server re-renders the edit form with
-        # an error, and the force-open marker must win over the stored closed state.
+        # A name that is taken: the server shows the form again with an error, and the
+        # force-open marker must win over the stored closed state.
         app.state.hub.vault.create_entry(
             name="Force Open Probe", entry_type="other",
             fields=[{"label": "note", "kind": "plain", "value": "Synthetic"}],
         )
-        _open_edit(page, base, app)
-        expect(page.locator("#disc-entry-access")).not_to_have_attribute("open", "")
+        page.goto(base + "/entries/new")
+        expect(page.locator("#disc-entry-details")).not_to_have_attribute("open", "")
+        page.click("[data-type-tile='other']")
+        page.locator("input[name='custom_label']:visible").fill("password")
+        page.locator("textarea[name='custom_value']:visible").fill(CANARY)
         page.fill("#name", "Force Open Probe")
         page.click("#entry-form button[type='submit']")
         page.wait_for_load_state("load")
         expect(page.locator("body")).to_contain_text("already exists")
-        expect(page.locator("#disc-entry-access")).to_have_attribute("open", "")
         expect(page.locator("#disc-entry-details")).to_have_attribute("open", "")
     finally:
         context.close()
@@ -700,32 +671,5 @@ def test_anchor_targets_visible_focusable_and_hashchange_opens(
         expect(page.locator(".topics")).to_be_hidden()
         page.locator("#limits .pane-back").click()
         expect(page.locator(".topics")).to_be_visible()
-    finally:
-        context.close()
-
-
-def test_expand_all_state_tracks_individual_toggles(
-    live_site: tuple[str, FastAPI], browser: Browser
-) -> None:
-    base, app = live_site
-    context, page = _new_page(browser)
-    try:
-        _setup_and_sign_in(page, base)
-        _open_edit(page, base, app)
-        page.wait_for_load_state("load")
-        expand = page.locator("#expand-all")
-        expect(expand).to_have_count(1)
-        expect(expand).to_be_visible()
-        expect(expand).to_be_enabled()
-        page.click("#expand-all")
-        expect(expand).to_have_text("Collapse all")
-        assert expand.get_attribute("aria-expanded") == "true"
-        page.locator("#disc-entry-details summary").click()
-        expect(page.locator("#disc-entry-details")).not_to_have_attribute("open", "")
-        expect(expand).to_have_text("Expand all")
-        assert expand.get_attribute("aria-expanded") == "false"
-        page.click("#expand-all")
-        expect(expand).to_have_text("Collapse all")
-        assert expand.get_attribute("aria-expanded") == "true"
     finally:
         context.close()

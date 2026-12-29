@@ -124,6 +124,7 @@ src/password_hub/templates/base.html
 src/password_hub/templates/disclosures.html
 src/password_hub/templates/drawer.html
 src/password_hub/templates/entries.html
+src/password_hub/templates/entry_access.html
 src/password_hub/templates/entry_delete.html
 src/password_hub/templates/entry_detail.html
 src/password_hub/templates/entry_form.html
@@ -175,6 +176,7 @@ tests/test_crypto.py
 tests/test_delete_and_tool_changes.py
 tests/test_discovery.py
 tests/test_entries.py
+tests/test_entry_edit_page.py
 tests/test_foundation.py
 tests/test_full_disk_log_and_leftovers.py
 tests/test_import.py

@@ -19,7 +19,8 @@
   <h1>{{ entry.name }}</h1>
   {% if not active %}<span class="pill pill-quiet">Retired</span>{% endif %}
   {% if active %}<a class="icon-btn" href="/entries/{{ entry.id }}?change=name" aria-label="Rename" title="Rename"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span></a>
-  <a class="btn-quiet title-action" href="/entries/{{ entry.id }}/duplicate" title="A new entry of the same type and fields. The values and access are not copied."><span class="mdi mdi-content-copy" aria-hidden="true"></span>New entry like this</a>{% endif %}
+  <a class="btn btn-primary title-action" href="/entries/{{ entry.id }}/edit"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span>Edit</a>
+  <a class="btn-quiet" href="/entries/{{ entry.id }}/duplicate" title="A new entry of the same type and fields. The values and access are not copied."><span class="mdi mdi-content-copy" aria-hidden="true"></span>New entry like this</a>{% endif %}
 </div>
 {% endif %}
 <p class="subtitle"><a class="help-link" href="/help#entries-fields-and-modes" aria-label="Help: entry fields, use modes and agent access"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a> {{ spec.display_name }} · {{ 'changed' if active else 'retired' }} <b>{{ entry.updated_at|friendly }}</b></p>
@@ -310,7 +311,8 @@
     <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
     {% for f in detail_fields %}
     <div class="field"><label for="plain-{{ loop.index }}">{{ f.title }} <span class="pill pill-quiet">not secret</span></label>
-      <input id="plain-{{ loop.index }}" type="text" name="plain__{{ f.label }}" value="{{ f.value }}" autocomplete="off"{% if f.required %} required{% endif %}></div>
+      {% if '\n' in f.value %}<textarea id="plain-{{ loop.index }}" name="plain__{{ f.label }}" rows="4" autocomplete="off">
+{{ f.value }}</textarea>{% else %}<input id="plain-{{ loop.index }}" type="text" name="plain__{{ f.label }}" value="{{ f.value }}" autocomplete="off"{% if f.required %} required{% endif %}>{% endif %}</div>
     {% endfor %}
     <div class="field"><label for="aliases">Other names</label>
       <textarea id="aliases" name="aliases" rows="2" aria-describedby="aliases-help">{{ entry.aliases|join('\n') }}</textarea>
@@ -333,8 +335,7 @@
       <template>{{ custom_row() }}</template>
       <button type="button" class="btn-quiet" data-add-custom-row>Add one more field</button>
     </div>
-    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a>
-      <a class="btn-quiet" href="/entries/{{ entry.id }}/edit">Field order and field descriptions</a></div>
+    <div class="button-row"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a></div>
   </form>
   {% endif %}
   <details class="real-access" id="disc-entry-metadata"><summary>See all details</summary>

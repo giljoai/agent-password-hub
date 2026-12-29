@@ -1,159 +1,138 @@
 {% extends "base.html" %}
-{% import "disclosures.html" as disclosures %}
-{% from "parts.html" import custom_row %}
-{% block content %}
-{% set checked_modes = entry_modes %}
-{% set checked_token_ids = entry_token_ids %}
-<h1>Edit {{ entry.name }} <a class="help-link" href="/help#entries-fields-and-modes" aria-label="Help: entry types, fields and use modes"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></h1>
-{% if conflict %}
-<div class="alert alert-error" role="alert">
-  <strong>Stale edit conflict.</strong> {{ error }} Your change was not saved because the entry changed while you were editing. Review the current values below and save again if they are still right.
+{% from "parts.html" import custom_row, tool_mark %}
+{# The value of one field. A stored secret is never on the page. #}
+{% macro value_input(f) %}
+{% if f.kind == 'secret' %}
+<div class="with-action">
+  <textarea id="edit-field-{{ f.index }}" name="field__edit__{{ f.label }}" rows="{{ 4 if f.label in ('file', 'private_key', 'codes', 'note') else 1 }}" autocomplete="off" spellcheck="false" placeholder="{{ 'Leave empty to keep it' if f.has_value else 'No value yet' }}"></textarea>
+  {% if f.label not in generate_exempt %}<button type="button" class="btn btn-secondary generate-btn" data-generate-target="#edit-field-{{ f.index }}">Make one</button>{% endif %}
 </div>
+{% if f.label in ('file', 'private_key', 'codes', 'note') %}
+<label class="file-label" for="edit-file-{{ f.index }}">Or choose a file</label>
+<input id="edit-file-{{ f.index }}" type="file" name="file__edit__{{ f.label }}">
+{% endif %}
+{% elif f.label == 'attach_mode' %}
+<select id="edit-field-{{ f.index }}" name="field__edit__{{ f.label }}">
+  <option value="">Not set: the standard way</option>
+  {% for mode, words in [('bearer', 'The standard way (Bearer). Most services.'), ('basic', 'As a user name and password (Basic)'), ('header', 'In a header that you name'), ('query', 'In the web address. Less safe.')] %}
+  <option value="{{ mode }}" {% if f.value|trim|lower == mode %}selected{% endif %}>{{ words }}</option>
+  {% endfor %}
+</select>
+{% else %}
+{% if f.own or '\n' in f.value %}
+<textarea id="edit-field-{{ f.index }}" name="field__edit__{{ f.label }}" rows="{{ 4 if '\n' in f.value else 1 }}" autocomplete="off" data-plain-field="true" data-field-label="{{ f.label }}">
+{{ f.value }}</textarea>
+{% else %}
+<input id="edit-field-{{ f.index }}" type="text" name="field__edit__{{ f.label }}" value="{{ f.value }}" autocomplete="off" data-plain-field="true" data-field-label="{{ f.label }}"{% if f.required %} required{% endif %}>
+{% endif %}
+<p class="secret-warning" role="status" hidden>This looks like a secret. Agents can read this field. Put the secret in a secret field.</p>
+{% endif %}
+{% endmacro %}
+{% macro typed_field(f) %}
+<div class="field" data-field="{{ f.label }}">
+  <label for="edit-field-{{ f.index }}">{{ f.title }}{% if f.kind == 'plain' %} <span class="pill pill-quiet">not secret</span>{% endif %}</label>
+  {{ value_input(f) }}
+  {% if f.hint %}<p class="hint">{{ f.hint }}</p>{% endif %}
+</div>
+{% endmacro %}
+{% block content %}
+<a class="back-link" href="/entries/{{ entry.id }}"><span class="mdi mdi-arrow-left" aria-hidden="true"></span>{{ entry.name }}</a>
+<div class="title-row"><h1>Edit {{ entry.name }}</h1><a class="help-link" href="/help#entries-fields-and-modes" aria-label="Help: entry types, fields and use modes"><span class="mdi mdi-help-circle-outline" aria-hidden="true"></span></a></div>
+<p class="subtitle">Change what you want · save one time</p>
+{% if conflict %}
+<div class="alert alert-error" role="alert"><strong>Not saved.</strong> This entry changed after you opened the page. Below are the values as they are now. Make your change again and save.</div>
 {% elif error %}
-<div class="alert alert-error" role="alert">{{ error }}</div>
+<div class="alert alert-error" role="alert">{{ error }} Nothing is saved yet. For your safety the hub does not show what you typed in step 3 again. Type it again.</div>
 {% endif %}
 {% if source_warning %}
 <div class="alert alert-warning" role="status">{{ source_warning }}</div>
 {% endif %}
-<form method="post" enctype="multipart/form-data" action="/entries/{{ entry.id }}/edit" class="form-stack" id="entry-form">
+<form method="post" enctype="multipart/form-data" action="/entries/{{ entry.id }}/edit" class="add-form" id="entry-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <input type="hidden" name="expected_revision" value="{{ entry.revision }}">
-  <section class="card">
-    <h2><span class="entry-step">01</span> Type and fields</h2>
-    <p class="hint">Use secret fields for sensitive values. Agents with access can read plain fields and descriptions. Leave secret values blank to keep them.</p>
-    <div class="field">
-      <label for="entry_type">Entry type</label>
-      <input id="entry_type" value="{{ spec_display_name }}" disabled>
-      <p class="hint">Entry type is set at creation; create a new entry to use another type.</p>
+  <input type="hidden" name="expected_revision" value="{{ revision }}">
+  <input type="hidden" name="original_allowed_token_ids" value="{{ access.original_ids }}">
+  <input type="hidden" name="field_order" id="field-order" value="">
+
+  <section class="fact-card" aria-labelledby="step-type">
+    <h2 id="step-type"><span class="step">1</span>What is it?</h2>
+    <p class="fact-line">You cannot change the type. For another type, add a new entry.</p>
+    <div class="fact-body">
+      <p class="type-fixed"><span class="mdi mdi-{{ type_icons.get(entry.type, 'dots-horizontal') }}" aria-hidden="true"></span><strong id="entry-type-name">{{ spec_display_name }}</strong></p>
+      <p id="type-guidance" class="hint">{{ spec_guidance }}</p>
     </div>
-    <div id="type-guidance" class="guidance">{{ spec_guidance|default('') }}</div>
-    <fieldset class="fields-section">
-      <legend>{{ spec_display_name }} fields</legend>
-      <input type="hidden" name="field_order" id="field-order" value="">
-      {% for f in entry_fields %}
-      <div class="field" {% if f.id and f.label not in declared_required %}data-move-row data-custom-label="{{ f.label }}"{% endif %}>
-        <label for="edit-field-{{ loop.index }}">{{ f.label }}</label>
-        <p class="field-flags">
-          {% if f.label in declared_required and declared_required[f.label] %}<span class="badge badge-required">Required</span>{% elif f.label in declared_required %}<span class="badge badge-optional">Optional</span>{% else %}<span class="badge badge-optional">Custom</span>{% endif %}
-          {% if f.kind == 'secret' %}
-          <span class="badge badge-kind-secret" title="Hidden from agent metadata and list pages. Agents with access can fetch the value only through the hub's controlled channels.">Secret</span>
-          {% else %}
-          <span class="badge badge-kind-plain" title="Agents with access can read this field and its description.">Plain</span>
-          {% endif %}
-        </p>
-        {% if f.description %}<p class="hint">{{ f.description }}</p>{% endif %}
-        {% if f.kind == 'secret' %}
-        <textarea id="edit-field-{{ loop.index }}" name="field__edit__{{ f.label }}" rows="3" autocomplete="off" spellcheck="false" placeholder="Leave blank to keep the current value"></textarea>
-        {% if f.label not in generate_exempt %}
-        <button type="button" class="btn btn-secondary btn-sm generate-btn" data-generate-target="#edit-field-{{ loop.index }}">Generate password</button>
-        {% endif %}
-        {% if f.label in ('file', 'private_key') %}
-        <label class="file-label" for="edit-file-{{ loop.index }}">Or upload a file</label>
-        <input id="edit-file-{{ loop.index }}" type="file" name="file__edit__{{ f.label }}">
-        {% endif %}
-        {% else %}
-        <input id="edit-field-{{ loop.index }}" type="text" name="field__edit__{{ f.label }}" value="{% if f.value is bytes %}{{ f.value.decode('utf-8', 'replace') }}{% else %}{{ f.value or '' }}{% endif %}" data-plain-field="true" data-field-label="{{ f.label }}">
-        <p class="secret-warning" data-warning-for="edit-{{ loop.index }}" role="status" hidden>This plain field looks like it may contain a secret. Plain fields are visible to agents; use a secret field instead.</p>
-        {% endif %}
-        <label class="hint" for="edit-desc-{{ loop.index }}">Description for {{ f.label }}</label>
-        <input id="edit-desc-{{ loop.index }}" type="text" name="desc__edit__{{ f.label }}" value="{{ f.description }}" placeholder="Field description for agents">
-        <div class="field-row-actions">
-          <label class="checkbox remove-field"><input type="checkbox" name="remove_fields" value="{{ f.label }}"> Remove this field on save</label>
-          {% if f.id and f.label not in declared_required %}
+  </section>
+
+  <section class="fact-card" aria-labelledby="step-name">
+    <h2 id="step-name"><span class="step">2</span>Its name</h2>
+    <p class="fact-line">Agents find the entry by its name and description.</p>
+    <div class="fact-body form-stack">
+      <div class="field"><label for="name">Name</label><input id="name" name="name" type="text" value="{{ text.name }}" autocomplete="off" required></div>
+      <div class="field"><label for="description">Description</label>
+        <textarea id="description" name="description" rows="2">
+{{ text.description }}</textarea>
+        <p class="hint">What is it for? Put no secret here.</p></div>
+      <div class="field"><label for="aliases">Other names</label>
+        <textarea id="aliases" name="aliases" rows="2">
+{{ text.aliases }}</textarea>
+        <p class="hint">One on each line. Agents can find the entry by these names.</p></div>
+      <div class="field"><label for="usage_notes">Notes for agents</label>
+        <textarea id="usage_notes" name="usage_notes" rows="2">
+{{ text.usage_notes }}</textarea>
+        <p class="hint">Advice only. Notes are never a permission. Step 4 decides who can use the entry.</p></div>
+      <div class="field"><label for="environment">Where it is used</label>
+        <select id="environment" name="environment">
+          <option value="">Not set</option>
+          {% for env in environments %}
+          <option value="{{ env }}" {% if text.environment == env %}selected{% endif %}>{{ env }}</option>
+          {% endfor %}
+        </select>
+        <p class="hint">A label for you, for example the live system (production) or a test system.</p></div>
+    </div>
+  </section>
+
+  <section class="fact-card" aria-labelledby="step-secret">
+    <h2 id="step-secret"><span class="step">3</span>The secret</h2>
+    <p class="fact-line">A saved secret stays hidden. Leave it empty to keep it, or type a new one. Agents can read the fields marked “not secret”.</p>
+    <div class="fact-body">
+    <div class="form-stack">
+    {% for f in typed_fields if f.required or f.kind == 'secret' %}{{ typed_field(f) }}{% endfor %}
+    </div>
+    <div class="custom-fields">
+      {% for f in own_fields %}
+      <div class="custom-row saved-row" data-move-row data-custom-label="{{ f.label }}">
+        <label>Field name <input type="text" name="rename__{{ f.label }}" value="{{ f.label }}" autocomplete="off" required data-rename></label>
+        <div class="field"><label for="edit-field-{{ f.index }}">Value <span class="pill pill-quiet">{{ 'secret' if f.kind == 'secret' else 'not secret' }}</span></label>{{ value_input(f) }}</div>
+        <label>What is it for? <input type="text" name="desc__edit__{{ f.label }}" value="{{ f.description }}" autocomplete="off"></label>
+        <div class="custom-row-actions">
+          <label class="checkbox remove-field"><input type="checkbox" name="remove_fields" value="{{ f.label }}"> Remove this field</label>
           <span class="field-order-controls">
             <button type="button" class="btn btn-secondary btn-sm" data-move-field="up" aria-label="Move {{ f.label }} up"><span class="mdi mdi-arrow-up" aria-hidden="true"></span></button>
             <button type="button" class="btn btn-secondary btn-sm" data-move-field="down" aria-label="Move {{ f.label }} down"><span class="mdi mdi-arrow-down" aria-hidden="true"></span></button>
           </span>
-          {% endif %}
         </div>
       </div>
       {% endfor %}
-      {% if entry.type == 'other' %}
-      {% call disclosures.disclosure("disc-entry-custom-edit", "Add custom fields", force_open=(error or conflict), persist=True, summary="Append secret or plain fields to this entry") %}
-      <div class="custom-fields">
-        {% if draft_custom %}
-        {% for row in draft_custom %}{{ custom_row(row.label, row.kind, row.description) }}{% endfor %}
-        {% else %}
-        {{ custom_row() }}
-        {% endif %}
-        <button type="button" class="btn btn-secondary" data-add-custom-row>Add another custom field</button>
+      {% for row in draft_custom or [] %}{{ custom_row(row.label, row.kind, row.description) }}{% endfor %}
+      <template>{{ custom_row() }}</template>
+      <button type="button" class="btn-quiet" data-add-custom-row>Add one more field</button>
+    </div>
+    <details class="real-access more-fields"{% if error %} open{% endif %}><summary>More fields (optional)</summary>
+      <div class="form-stack">
+      {% for f in typed_fields if not (f.required or f.kind == 'secret') %}{{ typed_field(f) }}{% endfor %}
+      {% for f in typed_fields %}
+      <div class="field"><label for="edit-desc-{{ f.index }}">Description of “{{ f.title }}” for agents</label>
+        <input id="edit-desc-{{ f.index }}" type="text" name="desc__edit__{{ f.label }}" value="{{ f.description }}"></div>
+      {% endfor %}
       </div>
-      {% endcall %}
-      {% endif %}
-    </fieldset>
-  </section>
-  <section class="card entry-details">
-    <h2><span class="entry-step">02</span> Details</h2>
-    <div class="field">
-      <label for="name">Name</label>
-      <input id="name" name="name" type="text" value="{{ entry.name }}" required>
-    </div>
-    {% call disclosures.disclosure("disc-entry-details", "More details", force_open=(error or conflict), persist=True, summary="Aliases, description, usage notes and environment") %}
-    <div class="field">
-      <label for="aliases">Aliases</label>
-      <textarea id="aliases" name="aliases" rows="2">{{ entry.aliases|join('\n') }}</textarea>
-      <p class="hint">One per line or comma separated.</p>
-    </div>
-    <div class="field">
-      <label for="description">Description</label>
-      <textarea id="description" name="description" rows="2">{{ entry.description }}</textarea>
-    </div>
-    <div class="field">
-      <label for="usage_notes">Agent usage notes</label>
-      <textarea id="usage_notes" name="usage_notes" rows="3">{{ entry.usage_notes }}</textarea>
-      <p class="hint">Advice for agents, visible to allowed tokens. Usage notes are never permissions; access is controlled only by the use modes and allowed tokens below.</p>
-    </div>
-    <div class="field">
-      <label for="environment">Environment</label>
-      <select id="environment" name="environment">
-        <option value="">None</option>
-        {% for env in environments %}
-        <option value="{{ env }}" {% if entry.environment == env %}selected{% endif %}>{{ env }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    {% endcall %}
-  </section>
-  <section class="card form-stack">
-    <h2><span class="entry-step">03</span> Access</h2>
-    <fieldset>
-      <legend>Allowed use modes</legend>
-      <label class="checkbox"><input type="checkbox" name="modes" value="hub" data-mode="hub" {% if 'hub' in checked_modes %}checked{% endif %}> hub</label>
-      <label class="checkbox"><input type="checkbox" name="modes" value="fetch" data-mode="fetch" {% if 'fetch' in checked_modes %}checked{% endif %}> fetch</label>
-      <label class="checkbox"><input type="checkbox" name="modes" value="owner_only" data-mode="owner_only" {% if 'owner_only' in checked_modes %}checked{% endif %}> owner_only</label>
-      <p class="hint" id="mode-help">Hub lets agents request operations. Fetch allows one-time links. Owner-only blocks use and edits. Metadata and plain values stay hidden unless you enable discovery in Settings.</p>
-    </fieldset>
-    {% call disclosures.disclosure("disc-entry-access", "Agent token scope", force_open=(error or conflict), persist=True, count=tokens|selectattr('state', 'equalto', 'active')|list|length, summary=token_scope_summary) %}
-    <fieldset data-scope-group>
-      <legend>Which agent tokens may use this entry?</legend>
-      <label class="radio-option"><input type="radio" name="token_scope" value="selected_only" data-scope-radio {% if token_scope != 'all_active' %}checked{% endif %}> Only the agent tokens I select below</label>
-      <label class="radio-option"><input type="radio" name="token_scope" value="all_active" data-scope-radio {% if token_scope == 'all_active' %}checked{% endif %}> All active agent tokens — including ones I add later</label>
-      {% if has_token_limit %}
-      <input type="hidden" name="original_allowed_token_ids" value="{{ original_allowed_token_ids }}">
-      {% endif %}
-      <div data-scope-list="selected_only">
-        <fieldset id="entry-tokens">
-          <legend>Selected agent tokens</legend>
-          <p class="hint">Select none to keep every agent token out of this entry.</p>
-          {% if has_token_limit and not original_allowed_token_ids %}
-          <p class="hint">This entry is restricted to agent tokens that are all revoked. Saving other changes keeps that restriction; it is not widened.</p>
-          {% endif %}
-          {% for t in tokens %}
-          <label class="checkbox"><input type="checkbox" name="allowed_token_ids" value="{{ t.id }}" {% if t.id in checked_token_ids %}checked{% endif %}> {{ t.name }}{% if t.state == 'expired' %} (expired){% endif %}</label>
-          {% else %}
-          <p class="hint">No active tokens.</p>
-          {% endfor %}
-        </fieldset>
-      </div>
-    </fieldset>
-    {% endcall %}
-    <div class="access-preview-block" id="access-preview-block">
-      <button type="button" class="btn btn-secondary" data-preview-access="/entries/preview-access" data-preview-kind="entry" data-preview-target="#access-preview-result"  data-entry-id="{{ entry.id }}" data-expected-revision="{{ entry.revision }}">Check effective access</button>
-      <div id="access-preview-result" class="access-preview" aria-live="polite" hidden></div>
+    </details>
     </div>
   </section>
-  <div class="button-row sticky-actions">
-    <button type="submit" class="btn btn-primary">Save changes</button>
+
+  {% set tools = access.tools %}
+  {% include "entry_access.html" %}
+
+  <div class="button-row form-actions">
+    <button type="submit" class="btn btn-primary"><span class="mdi mdi-check" aria-hidden="true"></span>Save changes</button>
     <a class="btn btn-secondary" href="/entries/{{ entry.id }}">Cancel</a>
   </div>
 </form>

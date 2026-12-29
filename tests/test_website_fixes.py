@@ -173,7 +173,7 @@ def test_owner_only_types_reject_agent_modes_create_and_update(tmp_path: Path) -
         assert '"owner_only": true' in new_page.text
         js = client.get("/static/app.js")
         assert "ownerOnly" in js.text
-        assert "box.disabled = true" in js.text
+        assert "box.disabled = ownerOnly" in js.text
 
         # Core store also enforces on create.
         with pytest.raises(ValidationError):

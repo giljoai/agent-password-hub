@@ -556,12 +556,6 @@ dialog label { display: block; margin: 0.75rem 0 0.3rem; }
 /* Native details/summary sections: keyboard toggling and focus come from the
    platform; these styles only add the GiljoAI compact presentation. */
 
-#disclosure-toolbar:not([hidden]) {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 0.5rem;
-}
-
 .disclosure {
   background: var(--surface);
   border: 1px solid var(--border);

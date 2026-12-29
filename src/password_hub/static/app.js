@@ -452,9 +452,7 @@
   var DISCLOSURE_STORAGE_KEY = "gph-disclosures";
   var ALLOWED_DISCLOSURE_IDS = [
     "disc-entry-details",
-    "disc-entry-access",
     "disc-entry-custom",
-    "disc-entry-custom-edit",
     "disc-entry-metadata",
     "disc-ssh-import",
     "disc-ssh-templates",
@@ -539,26 +537,6 @@
   var disclosureSections = Array.prototype.slice.call(
     document.querySelectorAll("[data-disclosure]")
   );
-  var expandAllButton = document.getElementById("expand-all");
-  var disclosureToolbar = document.getElementById("disclosure-toolbar");
-
-  function visibleDisclosureSections() {
-    return disclosureSections.filter(function (section) {
-      return !section.closest("[hidden]");
-    });
-  }
-
-  function updateExpandAll() {
-    if (!expandAllButton) return;
-    var sections = visibleDisclosureSections();
-    var allOpen = sections.length > 0 && sections.every(function (section) {
-      return section.open;
-    });
-    expandAllButton.disabled = sections.length === 0;
-    expandAllButton.setAttribute("aria-expanded", String(allOpen));
-    expandAllButton.textContent = allOpen ? "Collapse all" : "Expand all";
-  }
-
   if (disclosureSections.length) {
     var savedDisclosureState = readDisclosureState();
     disclosureSections.forEach(function (section) {
@@ -574,21 +552,8 @@
       if (section.hasAttribute("data-force-open")) section.open = true;
       if (disclosureHasError(section)) section.open = true;
     });
-    // Shared Expand all lives outside the individual summaries and stays
-    // unavailable until its handler is bound and the sections are synced.
-    if (expandAllButton) expandAllButton.addEventListener("click", function () {
-      var sections = visibleDisclosureSections();
-      var anyClosed = sections.some(function (section) {
-        return !section.open;
-      });
-      sections.forEach(function (section) {
-        section.open = anyClosed;
-      });
-      updateExpandAll();
-    });
     disclosureSections.forEach(function (section) {
       section.addEventListener("toggle", function () {
-        updateExpandAll();
         if (!section.hasAttribute("data-persist")) return;
         if (ALLOWED_DISCLOSURE_IDS.indexOf(section.id) === -1) return;
         var state = readDisclosureState();
@@ -596,8 +561,6 @@
         writeDisclosureState(state);
       });
     });
-    updateExpandAll();
-    if (disclosureToolbar) disclosureToolbar.hidden = false;
     // A constraint validation failure inside a closed section opens it and
     // moves focus to the invalid control.
     document.addEventListener("invalid", function (event) {
@@ -690,9 +653,9 @@
         var container = btn.closest(".custom-fields");
         // A row from this list, from the page's empty template, or from the type "Other".
         var template = container.querySelector("template");
-        var row = container.querySelector(".custom-row") ||
+        var row = container.querySelector(".custom-row:not(.saved-row)") ||
           (template && template.content.querySelector(".custom-row")) ||
-          document.querySelector(".custom-row");
+          document.querySelector(".custom-row:not(.saved-row)");
         if (!row) return;
         var clone = row.cloneNode(true);
         clone.querySelectorAll("input, textarea, select").forEach(function (el) {
@@ -787,26 +750,19 @@
       var spec = catalogByName[typeName];
       if (guidance) guidance.textContent = spec ? (spec.guidance || "") : "";
       var ownerOnly = !!(spec && spec.default_modes && spec.default_modes.owner_only);
-      if (!whoRadios.length) document.getElementById("entry-tokens").hidden = ownerOnly;
-      var accessDisclosure = document.getElementById("disc-entry-access");
-      if (accessDisclosure) accessDisclosure.hidden = ownerOnly;
-      updateExpandAll();
-      var modeHelp = document.getElementById("mode-help");
-      if (modeHelp) modeHelp.hidden = ownerOnly;
       document.querySelectorAll("input[data-mode]").forEach(function (box) {
         var mode = box.getAttribute("data-mode");
-        box.closest("label").hidden = ownerOnly && mode !== "owner_only";
-        if (ownerOnly && mode !== "owner_only") {
-          box.disabled = true;
+        box.closest("label").hidden = ownerOnly;
+        box.disabled = ownerOnly;
+        if (ownerOnly) {
           box.checked = false;
           return;
         }
-        box.disabled = false;
         if (setDefaults && spec) {
           box.checked = !!spec.default_modes[mode];
         }
       });
-      if (whoRadios.length) syncNewEntry(typeName, ownerOnly);
+      syncAccess(typeName, ownerOnly);
     }
 
     // ---- Add entry page: type tiles and "who can use it" -----------------
@@ -838,17 +794,19 @@
       whoRadios.forEach(function (radio) { radio.setCustomValidity(""); });
       var hub = document.querySelector("#entry-form input[name='modes'][value='hub']");
       var fetchBox = document.querySelector("#entry-form input[name='modes'][value='fetch']");
-      if (who === "chosen" && !ticked) {
+      // A saved list can name only tools that are gone. The owner can still change the rest.
+      if (who === "chosen" && !ticked && !formState.is_edit) {
         chosen.setCustomValidity("Tick at least one tool, or choose No tools.");
       } else if (who !== "none" && !hub.checked && !fetchBox.checked) {
         chosen.setCustomValidity("Choose how the tools use this entry.");
       }
     }
-    function syncNewEntry(typeName, ownerOnly) {
+    function syncAccess(typeName, ownerOnly) {
       tiles.forEach(function (tile) {
         tile.setAttribute("aria-pressed", String(tile.getAttribute("data-type-tile") === typeName));
       });
-      document.getElementById("no-type-yet").hidden = !!typeName;
+      var noType = document.getElementById("no-type-yet");
+      if (noType) noType.hidden = !!typeName;
       document.getElementById("owner-type-note").hidden = !ownerOnly;
       var writes = document.getElementById("writes-choice");
       writes.hidden = typeName !== "api_key_or_token";
@@ -861,9 +819,7 @@
       });
       syncWho();
     }
-    if (whoRadios.length) {
-      document.getElementById("step-access").addEventListener("change", syncWho);
-    }
+    document.getElementById("step-access").addEventListener("change", syncWho);
 
     if (typeSelect && typeSelect.tagName === "SELECT") {
       typeSelect.addEventListener("change", function () { applyType(typeSelect.value, true); });
@@ -872,9 +828,7 @@
       // defaults on load.
       applyType(typeSelect.value || formState.entry_type, !formState.is_edit && !formState.draft);
     } else if (formState.entry_type) {
-      // Edit page: the type control shows the friendly display name, so the
-      // canonical type id comes from the form state. Guidance and the
-      // owner-only hard limits must keep working from it.
+      // Edit page: the type is fixed, so its id comes from the form state.
       applyType(formState.entry_type, false);
     }
 
@@ -951,6 +905,10 @@
         return !row.closest("[hidden]");
       });
     }
+    function rowLabel(row) {
+      // The name the field has after saving: a saved field can get a new one.
+      return row.querySelector("input[name='custom_label'], [data-rename]").value.trim();
+    }
     function labeledCustomRows() {
       // The reorder sequence: custom rows that will exist after saving —
       // existing ones and labeled new rows. Blank template rows and rows
@@ -958,20 +916,13 @@
       return moveableRows().filter(function (row) {
         var removeBox = row.querySelector(".remove-field input[type='checkbox']");
         if (removeBox && removeBox.checked) return false;
-        var labelInput = row.querySelector("input[name='custom_label']");
-        var label = labelInput
-          ? labelInput.value.trim()
-          : (row.getAttribute("data-custom-label") || "").trim();
-        return !!label;
+        return !!rowLabel(row);
       });
     }
     function collectCustomOrder() {
       var labels = [];
       labeledCustomRows().forEach(function (row) {
-        var labelInput = row.querySelector("input[name='custom_label']");
-        labels.push(
-          labelInput ? labelInput.value.trim() : row.getAttribute("data-custom-label")
-        );
+        labels.push(rowLabel(row));
       });
       return labels;
     }

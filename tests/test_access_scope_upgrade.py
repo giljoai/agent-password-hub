@@ -556,7 +556,7 @@ def test_web_entry_acl_preserves_exact_restriction_and_token_scope_forms(
             data=_entry_edit_form(
                 vault.get_entry(revoked_only.id),
                 csrf,
-                token_scope=SELECTED_SCOPE,
+                who="chosen",
                 original_allowed_token_ids="",
             ),
             follow_redirects=False,
@@ -571,7 +571,7 @@ def test_web_entry_acl_preserves_exact_restriction_and_token_scope_forms(
             data=_entry_edit_form(
                 vault.get_entry(empty.id),
                 csrf,
-                token_scope=SELECTED_SCOPE,
+                who="chosen",
                 original_allowed_token_ids="",
             ),
             follow_redirects=False,
@@ -585,7 +585,7 @@ def test_web_entry_acl_preserves_exact_restriction_and_token_scope_forms(
             data=_entry_edit_form(
                 vault.get_entry(restricted.id),
                 csrf,
-                token_scope=BROAD_SCOPE,
+                who="all",
                 original_allowed_token_ids=active_one.id,
             ),
             follow_redirects=False,
@@ -607,7 +607,7 @@ def test_web_entry_acl_preserves_exact_restriction_and_token_scope_forms(
             data=_entry_edit_form(
                 vault.get_entry(restricted.id),
                 csrf,
-                token_scope=SELECTED_SCOPE,
+                who="chosen",
                 original_allowed_token_ids=active_one.id,
             ),
             follow_redirects=False,
@@ -622,7 +622,7 @@ def test_web_entry_acl_preserves_exact_restriction_and_token_scope_forms(
             data=_entry_edit_form(
                 vault.get_entry(mixed.id),
                 csrf,
-                token_scope=SELECTED_SCOPE,
+                who="chosen",
                 allowed_token_ids=[active_one.id],
                 original_allowed_token_ids=active_one.id,
             ),
@@ -637,7 +637,7 @@ def test_web_entry_acl_preserves_exact_restriction_and_token_scope_forms(
             data=_entry_edit_form(
                 vault.get_entry(mixed.id),
                 csrf,
-                token_scope="all",
+                who="everyone",
                 original_allowed_token_ids=active_one.id,
             ),
             follow_redirects=False,
@@ -651,7 +651,7 @@ def test_web_entry_acl_preserves_exact_restriction_and_token_scope_forms(
             data=_entry_edit_form(
                 vault.get_entry(mixed.id),
                 csrf,
-                token_scope=SELECTED_SCOPE,
+                who="chosen",
                 allowed_token_ids=[active_two.id],
                 original_allowed_token_ids=active_one.id,
             ),
