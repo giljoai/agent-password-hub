@@ -1392,19 +1392,49 @@ def test_retirement_approval_supersedes_other_pending_and_handles_already_retire
     decided = svc.decide_retirement(first.id, approve=True)
     assert decided.status == "approved"
     assert svc.get_retirement_request(first.id).status == "approved"
-    # Owner retires manually first: the pending request is now stale (entry is no
-    # longer active), so approval conflicts and mutates nothing; rejection is allowed.
+    # The owner retires the entry on its own page: the request closes with it.
     entry2 = make_api_entry(vault, "Second")
     third = svc.request_retirement(
         token=vault.authenticate_token(raw1), entry_ref=entry2.id, source_ip=AUTH_IP
     )
     vault.retire_entry(entry2.id, expected_revision=entry2.revision)
+    closed = svc.get_retirement_request(third.id)
+    assert (closed.status, closed.decided_by) == ("approved", "owner")
+    assert closed.decision_note == "Closed: the entry was retired" and closed.decided_at
+    assert svc.list_retirement_requests(status="pending") == []
     with pytest.raises(ConflictError):
-        svc.decide_retirement(third.id, approve=True)
-    assert svc.get_retirement_request(third.id).status == "pending"
-    rejected = svc.decide_retirement(third.id, approve=False)
-    assert rejected.status == "rejected"
-    assert vault.get_entry(entry2.id).state == "retired"
+        svc.decide_retirement(third.id, approve=False)
+    # A refused retirement leaves the request open.
+    entry3 = make_api_entry(vault, "Third")
+    fourth = svc.request_retirement(
+        token=vault.authenticate_token(raw1), entry_ref=entry3.id, source_ip=AUTH_IP
+    )
+    with pytest.raises(ConflictError):
+        vault.retire_entry(entry3.id, expected_revision=entry3.revision + 1)
+    assert svc.get_retirement_request(fourth.id).status == "pending"
+    vault.lock()
+
+
+def test_owner_decides_on_the_entry_as_shown(tmp_path: Path) -> None:
+    """The website names the revision it showed. The owner needs no live token."""
+    vault, _ = Vault.create(tmp_path / "v.db", PASSWORD)
+    entry = make_api_entry(vault)
+    token, raw = create_token_with(vault, "requester", SCOPE_REQUEST_RETIREMENT)
+    svc = MaintenanceService(vault)
+    asked = svc.request_retirement(
+        token=vault.authenticate_token(raw), entry_ref=entry.id, source_ip=AUTH_IP
+    )
+    shown = vault.update_entry(entry.id, expected_revision=1, description="changed").revision
+    vault.revoke_token(token.id)
+    # The entry changes once more while the page is open: the old view decides nothing.
+    now = vault.update_entry(entry.id, expected_revision=shown, description="again").revision
+    for old in (0, asked.entry_revision, shown):
+        with pytest.raises(ConflictError):
+            svc.decide_retirement(asked.id, approve=True, seen_revision=old)
+    assert vault.get_entry(entry.id).state == "active"
+    assert svc.get_retirement_request(asked.id).status == "pending"
+    done = svc.decide_retirement(asked.id, approve=True, seen_revision=now)
+    assert done.status == "approved" and vault.get_entry(entry.id).state == "retired"
     vault.lock()
 
 
@@ -1478,17 +1508,22 @@ def test_retirement_approval_rechecks_token_and_grant_and_entry_state(tmp_path: 
     # The owner can always reject a request whose token is no longer eligible.
     rejected = svc.decide_retirement(request_obj.id, approve=False)
     assert rejected.status == "rejected"
-    # Entry retired out-of-band before approval: approval conflicts (not active),
-    # reject is allowed.
+    # A request left open for a retired entry (made by an older version): the strict
+    # approval refuses, and the owner page can close it. The entry does not change.
     entry2 = make_api_entry(vault, "Second")
     _, raw2 = create_token_with(vault, "requester2", SCOPE_REQUEST_RETIREMENT)
     req2 = svc.request_retirement(
         token=vault.authenticate_token(raw2), entry_ref=entry2.id, source_ip=AUTH_IP
     )
-    vault.retire_entry(entry2.id, expected_revision=entry2.revision)
+    with vault._require_unlocked().transaction() as conn:
+        conn.execute("UPDATE entries SET state = 'retired' WHERE id = ?", (entry2.id,))
     with pytest.raises(ConflictError):
         svc.decide_retirement(req2.id, approve=True)
     assert svc.get_retirement_request(req2.id).status == "pending"
+    closed = svc.decide_retirement(req2.id, approve=True, seen_revision=entry2.revision)
+    assert closed.status == "approved"
+    after = vault.get_entry(entry2.id)
+    assert (after.state, after.revision) == ("retired", entry2.revision)
     vault.lock()
 
 

@@ -839,7 +839,7 @@ def test_pages(hub: Hub, clock: Clock) -> None:
     )
     assert unticked.status_code == 200 and "Restricted to 1 selected" not in unticked.text
     review = client.get("/retirement-requests").text
-    assert "The requesting token has ended." in review and 'data-stale="true"' in review
+    assert "The access of the tool that asked has ended." in review
 
     path = f"/tokens/{asked.id}/expiry"
     assert send(path, expires_in_days="31").status_code == 400
@@ -849,7 +849,7 @@ def test_pages(hub: Hub, clock: Clock) -> None:
     saved = send(path, expires_in_days="30")
     assert saved.headers["location"] == f"/tokens/{asked.id}?notice=end_date_saved"
     assert token_state(vault.get_token(asked.id)) == "active"
-    assert 'data-stale="false"' in client.get("/retirement-requests").text
+    assert "Do you still want" not in client.get("/retirement-requests").text
     vault.revoke_token(asked.id)
     late = send(path, expires_in_days="never")
     assert late.status_code == 400 and "A revoked token cannot come back" in late.text

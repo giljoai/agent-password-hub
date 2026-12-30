@@ -154,7 +154,7 @@ hub refuses the save (HTTP 409) and changes nothing. Open it again and check.
 - **New entry like this** starts a new entry with the same fields and no values.
 - **Retire entry** hides the entry from every tool. A retired entry opens from
   **Settings → Retired entries** and shows **Bring back** and **Delete for good**.
-- If a tool asked to retire the entry, a card links to the retirement review.
+- If a tool asked to retire the entry, a card links to the request.
 
 ### 5a. SSH entry
 
@@ -270,20 +270,23 @@ It never shows a secret, a command's output or what a service sent back.
   only orange and red rows.
 - Pages of 25, 50 or 100 rows. On a phone each row is a small card.
 
-## 8. Retirement review
+## 8. Retirement requests
 
 A tool with **Request retirement** can ask you to retire an entry. The request
 waits in **Settings → Retirement requests** (`/retirement-requests`), and the
 entry page shows it too.
 
-- Each request shows the tool and its address, the entry and its revision, the
-  time and the tool's reason.
-- **Approve retirement** retires the entry. **Reject request** keeps it. Both
-  take an optional note.
-- Approval is strict. If the entry changed after the request, is no longer
-  active, or the tool was stopped, has ended or lost the permission, the request
-  is marked stale, **Approve** is off, and a forced approval gets HTTP 409 with
-  nothing changed. Rejecting always works.
+- Each request shows which tool wants to retire which entry, why, when and from
+  which address.
+- **Retire entry** hides the entry from all tools. **Keep entry** changes
+  nothing. Both take an optional note for yourself. Retiring does not cancel the
+  password or key at the service.
+- If the entry changed after the tool asked, or the tool was stopped, the page
+  says so and asks if you still want to retire the entry. If something changes
+  while the page is open, nothing is done and the page shows the new state.
+- If you retire the entry yourself, the request closes on its own.
+- The owner API is strict: `POST /api/v1/retirement-requests/<id>/approve` gives
+  HTTP 409 if the entry or the tool's access changed after the request.
 
 ## 9. Settings
 

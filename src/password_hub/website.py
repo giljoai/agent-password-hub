@@ -2950,89 +2950,51 @@ def preview_token_access(request: Request, body: OwnerJsonDep) -> Response:
         return _preview_error(exc)
 
 
-# ---- retirement review ---------------------------------------------------
+# ---- retirement requests -------------------------------------------------
 
 _RETIREMENT_STATUS_FILTERS = ("pending", "approved", "rejected")
 
 
-def _retirement_stale_info(state: HubState, item: Any) -> tuple[bool, str | None]:
-    """Return (is_stale, explanation) for a pending retirement request.
-
-    Approval is strict in the maintenance service: the entry must still be active at
-    the recorded revision and the requesting token must still hold the grant.
-    The page mirrors those checks read-only so the owner can see why approval
-    would be refused and can reject instead.
-    """
-    try:
-        entry = state.vault.get_entry(item.entry_id, reveal_secrets=False)
-    except HubError:
-        return True, "The entry this request referred to no longer exists."
-    if entry.state != "active":
-        return True, "The entry is no longer active, so it cannot be retired again."
+def _retirement_changes(state: HubState, item: Any, entry: Entry) -> list[str]:
+    """What changed since the tool asked, in the owner's words. The owner still decides."""
+    changes: list[str] = []
     if entry.revision != item.entry_revision:
-        return True, (
-            f"The entry was edited after this request was filed (request revision "
-            f"{item.entry_revision}, current revision {entry.revision}). Approval "
-            "would be refused; reject this request and ask for a fresh one."
-        )
+        changes.append("This entry changed after the tool asked.")
     try:
-        requesting_token = state.vault.get_token(item.token_id)
+        token = state.vault.get_token(item.token_id)
     except HubError:
-        return True, "The requesting token no longer exists."
-    if requesting_token.revoked_at is not None:
-        return True, "The requesting token was revoked after this request was filed."
-    if token_state(requesting_token) == "expired":
-        return True, (
-            "The requesting token has ended. Choose a new end date on its page under "
-            "Connected tools if you want to "
-            "approve this request."
-        )
-    if not requesting_token.grants.get("request_retirement"):
-        return True, (
-            "The requesting token no longer holds the request_retirement grant, "
-            "so approval would be refused."
-        )
-    # The token scope policy adds two approval preconditions the page
-    # mirrors read-only: the requesting token's entry scope must still cover
-    # this entry and the entry must not be owner-only. The shared decision
-    # function is the authority; there is no separate ACL calculation here.
-    decision = entry_access_decision(requesting_token, entry)
-    if not decision.in_scope:
-        return True, (
-            "The requesting token's entry scope no longer covers this entry, "
-            "so approval would be refused."
-        )
-    if not decision.non_owner_only:
-        return True, "Owner-only entries cannot be retired through an agent request."
-    return False, None
+        return [*changes, "The tool that asked is gone."]
+    if token.revoked_at is not None:
+        changes.append("The tool that asked was stopped.")
+    elif token_state(token) == "expired":
+        changes.append("The access of the tool that asked has ended.")
+    elif not token.grants.get("request_retirement"):
+        changes.append("The tool is no longer allowed to ask for this.")
+    else:
+        decision = entry_access_decision(token, entry)
+        if not (decision.in_scope and decision.non_owner_only):
+            changes.append("The tool can no longer use this entry.")
+    return changes
 
 
 def _retirement_request_view(state: HubState, item: Any) -> dict[str, Any]:
-    stale, stale_reason = (
-        _retirement_stale_info(state, item) if item.status == "pending" else (False, None)
-    )
-    entry_name = item.entry_name
-    try:
-        entry = state.vault.get_entry(item.entry_id, reveal_secrets=False)
-        entry_name = entry.name
-    except HubError:
-        pass
+    # Deleting an entry deletes its requests, so the entry is always there.
+    entry = state.vault.get_entry(item.entry_id, reveal_secrets=False)
+    waits = item.status == "pending"
     return {
         "id": item.id,
         "entry_id": item.entry_id,
-        "entry_name": entry_name,
-        "entry_revision": item.entry_revision,
-        "token_id": item.token_id,
-        "token_name": item.token_name or "unknown token",
+        "entry_name": entry.name,
+        "revision": entry.revision,
+        "retired": entry.state != "active",
+        "token_name": item.token_name or "unknown tool",
         "source_ip": item.source_ip,
         "reason": item.reason,
         "status": item.status,
         "created_at": item.created_at,
         "decided_at": item.decided_at,
-        "decided_by": item.decided_by,
         "decision_note": item.decision_note,
-        "stale": stale,
-        "stale_reason": stale_reason,
+        "changes": _retirement_changes(state, item, entry) if waits else [],
     }
 
 
@@ -3051,8 +3013,6 @@ def _retirement_context(
     *,
     status_filter: str = "",
     error: str | None = None,
-    conflict: bool = False,
-    conflict_request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     all_items = state.maintenance.list_retirement_requests()
     counts = _retirement_counts(all_items)
@@ -3063,20 +3023,14 @@ def _retirement_context(
         items = all_items
     requests = [_retirement_request_view(state, item) for item in items]
     ctx = _common_context(
-        request, title="Retirement review", csrf=csrf, active="retirement"
+        request, title="Retirement requests", csrf=csrf, active="retirement"
     )
     ctx.update(
         {
             "requests": requests,
             "counts": counts,
             "status_filter": status_filter,
-            "status_filters": list(_RETIREMENT_STATUS_FILTERS),
-            # The conflict is rendered once in its own card: drop the page-top
-            # error banner so the same explanation is not shown twice.
-            "error": None if conflict else error,
-            "conflict": conflict,
-            "conflict_request": conflict_request,
-            "pending_count": counts["pending"],
+            "error": error,
         }
     )
     return ctx
@@ -3123,30 +3077,16 @@ def _decide_retirement(
             approve=approve,
             decided_by="owner",
             note=note or None,
+            seen_revision=_form_int(form, "revision", 0) if approve else None,
         )
-    except ConflictError as exc:
-        # The service refused the decision atomically and changed nothing: in
-        # particular a stale approval leaves the entry active and the request
-        # pending. Re-render the queue with the current state and the conflict
-        # explanation, and highlight the request that needs the owner's choice.
-        conflict_request: dict[str, Any] | None = None
-        status_code = 409
-        if exc.code == "CONFLICT":
-            with contextlib.suppress(HubError):
-                current = state.maintenance.get_retirement_request(request_id)
-                conflict_request = _retirement_request_view(state, current)
-        else:
-            status_code = 400
+    except ConflictError:
+        # Nothing was changed. The page shows the request as it is now.
         ctx = _retirement_context(
-            request,
-            state,
-            csrf,
-            status_filter=status_filter,
-            error=_retirement_conflict_message(exc, approve=approve),
-            conflict=conflict_request is not None,
-            conflict_request=conflict_request,
+            request, state, csrf, status_filter=status_filter,
+            error="Something changed while this page was open, so nothing was done. "
+            "Look at the request again.",
         )
-        return _render("retirement_requests.html", ctx, status_code=status_code)
+        return _render("retirement_requests.html", ctx, status_code=409)
     except NotFoundError as exc:
         return _error_page(request, exc.message, 404)
     except HubError as exc:
@@ -3154,18 +3094,9 @@ def _decide_retirement(
             request, state, csrf, status_filter=status_filter, error=exc.message
         )
         return _render("retirement_requests.html", ctx, status_code=_status(exc))
-    notice = "retirement_approved" if approve else "retirement_rejected"
+    notice = "entry_retired" if approve else "entry_kept"
     suffix = f"&status={status_filter}" if status_filter else ""
     return _redirect(f"/retirement-requests?notice={notice}{suffix}#request-{request_id}")
-
-
-def _retirement_conflict_message(exc: HubError, *, approve: bool) -> str:
-    if approve:
-        return (
-            f"Stale request conflict: {exc.message}. Nothing was changed; the entry "
-            "stays active and the request stays pending. Reject it instead."
-        )
-    return exc.message
 
 
 # ---- approvals ("Ask me first") --------------------------------------------

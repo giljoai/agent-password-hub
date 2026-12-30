@@ -5,6 +5,14 @@ Versions follow the `pyproject.toml` version; the project is a self-hosted,
 single-owner credential service for private LANs and publishes nothing
 automatically.
 
+## 1.0.0rc7 — community release candidate, 2026-12-29
+
+- **Clearer retirement requests.** The page asks one question with two buttons, **Retire entry**
+  and **Keep entry**. If something changed after the tool asked, the page says what and you still
+  decide. Before, it said "stale" and the approve button was dead. A request closes on its own
+  when you retire the entry yourself.
+- **Fixed:** words typed in the Entries search before the page was fully loaded were not used.
+
 ## 1.0.0rc6 — community release candidate, 2026-12-29
 
 - **Fixed:** the search on the Entries page looked only at the page on the screen while you typed,

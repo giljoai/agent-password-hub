@@ -59,14 +59,11 @@
 {% endif %}
 {% if pending_retirements %}
 <section class="card" aria-labelledby="pending-retirements-title">
-  <h2 id="pending-retirements-title"><span class="mdi mdi-playlist-check" aria-hidden="true"></span> Pending retirement requests</h2>
-  <p class="hint">An agent asked for this entry to be retired. Review requests on the <a href="/retirement-requests?status=pending">Retirement review</a> page.</p>
-  <ul class="pending-list">
-    {% for r in pending_retirements %}
-    <li><strong>{{ r.token_name or 'unknown token' }}</strong> requested retirement {{ r.created_at|localtime }}{% if r.reason %}: “{{ r.reason }}”{% endif %}</li>
-    {% endfor %}
-  </ul>
-  <p><a class="btn btn-secondary" href="/retirement-requests?status=pending">Open retirement review</a></p>
+  <h2 id="pending-retirements-title">A tool wants to retire this entry</h2>
+  {% for r in pending_retirements %}
+  <p><strong>{{ r.token_name or 'A tool' }}</strong> asked {{ r.created_at|localtime }}{% if r.reason %}: “{{ r.reason }}”{% endif %}</p>
+  {% endfor %}
+  <p><a class="btn btn-secondary" href="/retirement-requests?status=pending">See the request</a></p>
 </section>
 {% endif %}
 
@@ -358,7 +355,7 @@
 
 <div class="danger-zone">
   {% if active %}
-  <p>Retire hides this entry from all tools. You can bring it back from Settings.</p>
+  <p>Retire hides this entry from all tools. You can bring it back in Settings. It does not cancel the password or key at the service.</p>
   <form method="post" action="/entries/{{ entry.id }}/retire" class="inline-form" data-confirm="Retire this entry? Agents will no longer see it.">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="expected_revision" value="{{ entry.revision }}">

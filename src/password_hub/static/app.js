@@ -647,6 +647,8 @@
       clearTimeout(timer);
       timer = setTimeout(search, 200);
     });
+    // Words typed before this script was ready.
+    if (input.value !== input.defaultValue) search();
   })();
 
   // ---- fields of the owner's own, on the Add page, the entry page and the edit page

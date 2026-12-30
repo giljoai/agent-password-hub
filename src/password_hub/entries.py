@@ -582,6 +582,7 @@ class EntryStore:
         return self.get(entry_id)
 
     def retire(self, entry_id: str, *, expected_revision: int) -> Entry:
+        now = utcnow()
         with self.db.transaction() as conn:
             row = conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
             if not row:
@@ -592,10 +593,17 @@ class EntryStore:
             cur = conn.execute(
                 "UPDATE entries SET state = 'retired', revision = revision + 1, "
                 "updated_at = ? WHERE id = ? AND revision = ?",
-                (utcnow(), entry_id, expected_revision),
+                (now, entry_id, expected_revision),
             )
             if cur.rowcount != 1:
                 raise read_revision_conflict(conn, entry_id, expected_revision)
+            # A tool that asked for this has its answer: nothing waits for the owner.
+            conn.execute(
+                "UPDATE retirement_requests SET status = 'approved', decided_at = ?, "
+                "decided_by = 'owner', decision_note = 'Closed: the entry was retired' "
+                "WHERE entry_id = ? AND status = 'pending'",
+                (now, entry_id),
+            )
         return self.get(entry_id)
 
     def reactivate(self, entry_id: str, *, expected_revision: int) -> Entry:

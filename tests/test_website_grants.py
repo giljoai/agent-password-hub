@@ -2,7 +2,7 @@
 
 Synthetic fixtures only. Covers the owner website controls for the four
 maintenance permissions (grant/revoke on new and existing tokens), the
-retirement review queue (approve/reject, stale conflict, CSRF) and the
+retirement review queue (retire/keep, changed entry, CSRF) and the
 redacted activity view (category/outcome filters, per-row highlight), plus a
 real Streamable HTTP MCP lifecycle driven alongside the website:
 
@@ -513,7 +513,7 @@ def test_owner_grants_on_new_and_existing_tokens(
         context.close()
 
 
-def test_retirement_queue_approve_reject_and_stale_conflict(
+def test_retirement_queue_retire_keep_and_changed_entry(
     live_full_site: tuple[str, FastAPI, int], browser: Browser
 ) -> None:
     base, app, _port = live_full_site
@@ -539,7 +539,7 @@ def test_retirement_queue_approve_reject_and_stale_conflict(
 
         # Queue page: pending requests visible with requester, target and reason.
         page.goto(base + "/retirement-requests")
-        expect(page.locator("h1")).to_contain_text("Retirement review")
+        expect(page.locator("h1")).to_contain_text("Retirement requests")
         card_a = page.locator(f"article.request-card[data-request-id='{req_a.id}']")
         expect(card_a).to_be_visible()
         expect(card_a).to_contain_text("requester")
@@ -547,7 +547,7 @@ def test_retirement_queue_approve_reject_and_stale_conflict(
         expect(card_a).to_contain_text("rotated by script")
         expect(card_a).to_contain_text(AUTH_IP)
         counts_text = page.locator("nav.wf-links").inner_text()
-        assert "Pending (2)" in counts_text
+        assert "Waiting (2)" in counts_text
         # A waiting request shows on every page, in the status line. Settings always links it.
         expect(page.locator(".statusline a[href='/retirement-requests']")).to_contain_text(
             "2 retirement requests wait"
@@ -569,7 +569,7 @@ def test_retirement_queue_approve_reject_and_stale_conflict(
         # Approve request A in the browser: entry A becomes retired.
         page.on("dialog", lambda dialog: dialog.accept())
         card_a.locator("button[data-approve-request]").click()
-        page.wait_for_url(re.compile(r"/retirement-requests\?notice=retirement_approved"))
+        page.wait_for_url(re.compile(r"/retirement-requests\?notice=entry_retired"))
         expect(page.locator(".notice")).to_contain_text("Action completed")
         expect(page.locator("#retirement-heading")).to_be_visible()
         assert hub.vault.get_entry(entry_a_id).state == "retired"
@@ -579,52 +579,50 @@ def test_retirement_queue_approve_reject_and_stale_conflict(
         card_b = page.locator(f"article.request-card[data-request-id='{req_b.id}']")
         card_b = page.locator(f"article.request-card[data-request-id='{req_b.id}']")
         card_b.locator("button[data-reject-request]").click()
-        page.wait_for_url(re.compile(r"/retirement-requests\?notice=retirement_rejected"))
+        page.wait_for_url(re.compile(r"/retirement-requests\?notice=entry_kept"))
         expect(page.locator("#retirement-heading")).to_be_visible()
         assert hub.vault.get_entry(entry_b_id).state == "active"
         assert hub.maintenance.get_retirement_request(req_b.id).status == "rejected"
 
-        # ---- stale conflict: entry edited after a pending request was filed ----
+        # ---- the entry was edited after the tool asked: the owner still decides ----
         entry_c = _create_api_entry(page, base, "Queue C")
         entry_c_id = entry_c.rsplit("/", 1)[-1]
         req_c = hub.maintenance.request_retirement(
             token=token, entry_ref=entry_c_id, reason="first ask", source_ip=AUTH_IP
         )
-        hub.vault.update_entry(
-            entry_c_id,
-            expected_revision=hub.vault.get_entry(entry_c_id).revision,
-            description="owner edited after request",
-        )
+
+        def edit(text: str) -> None:
+            revision = hub.vault.get_entry(entry_c_id).revision
+            hub.vault.update_entry(entry_c_id, expected_revision=revision, description=text)
+
+        edit("owner edited after request")
         page.goto(base + "/retirement-requests?status=pending")
-        stale_card = page.locator(f"article.request-card[data-request-id='{req_c.id}']")
-        expect(stale_card).to_have_attribute("data-stale", "true")
-        expect(stale_card).to_contain_text("Stale request")
-        # Approval is visibly blocked with an explanation; rejection stays enabled.
-        expect(stale_card.locator("button[data-approve-request]")).to_be_disabled()
-        expect(stale_card.locator("button[data-reject-request]")).to_be_enabled()
-        # A forced stale approval POST (bypassing the disabled button) is refused
-        # with 409, nothing changes, and the page shows the conflict.
-        csrf = _csrf_from_page(page)
-        stale_post = page.request.post(
-            f"{base}/retirement-requests/{req_c.id}/approve",
-            form={"csrf_token": csrf, "note": "force"},
-            headers={"Origin": base},
+        card_c = page.locator(f"article.request-card[data-request-id='{req_c.id}']")
+        expect(card_c.locator("h2")).to_have_text("requester wants to retire Queue C")
+        expect(card_c).to_contain_text(
+            "This entry changed after the tool asked. Do you still want to retire the entry?"
         )
-        assert stale_post.status == 409, stale_post.text()
-        conflict_html = stale_post.text()
-        assert "Stale request conflict" in conflict_html
-        assert "nothing was changed" in conflict_html.lower()
-        assert "This request needs your decision" in conflict_html
-        assert conflict_html.count("Stale request conflict") == 1
+        assert "stale" not in page.inner_text("main").lower()
+        # It changes again while the page is open: nothing is done, and the page says so.
+        edit("edited once more")
+        with page.expect_response(re.compile("/approve$")) as answer:
+            card_c.locator("button[data-approve-request]").click()
+        assert answer.value.status == 409
+        expect(page.locator("main [role=alert]")).to_have_count(1)
+        expect(page.locator("main [role=alert]")).to_contain_text("nothing was done")
         assert hub.maintenance.get_retirement_request(req_c.id).status == "pending"
         assert hub.vault.get_entry(entry_c_id).state == "active"
-        # The recovery path offered on that conflict page: reject it.
+        # The new page shows the entry as it is now. The tool is stopped: no matter.
+        hub.vault.set_token_grants(token.id, {"request_retirement": False})
         page.goto(base + "/retirement-requests?status=pending")
-        stale_card = page.locator(f"article.request-card[data-request-id='{req_c.id}']")
-        stale_card.locator("button[data-reject-request]").click()
-        page.wait_for_url(re.compile(r"/retirement-requests\?notice=retirement_rejected"))
-        assert hub.maintenance.get_retirement_request(req_c.id).status == "rejected"
-        assert hub.vault.get_entry(entry_c_id).state == "active"
+        expect(card_c).to_contain_text("The tool is no longer allowed to ask for this.")
+        card_c.locator("button[data-approve-request]").click()
+        page.wait_for_url(re.compile(r"/retirement-requests\?notice=entry_retired"))
+        assert hub.maintenance.get_retirement_request(req_c.id).status == "approved"
+        assert hub.vault.get_entry(entry_c_id).state == "retired"
+        hub.vault.set_token_grants(token.id, {"request_retirement": True})
+        token = hub.vault.authenticate_token(raw)
+        csrf = _csrf_from_page(page)
 
         # Entry detail page shows a pending request targeted at the entry.
         entry_d = _create_api_entry(page, base, "Queue D")
@@ -633,9 +631,13 @@ def test_retirement_queue_approve_reject_and_stale_conflict(
             token=token, entry_ref=entry_d_id, reason="please retire", source_ip=AUTH_IP
         )
         page.goto(entry_d)
-        pending_section = page.locator("section.card", has_text="Pending retirement requests")
+        pending_section = page.locator("section.card", has_text="A tool wants to retire this entry")
         expect(pending_section).to_contain_text("requester")
         expect(pending_section).to_contain_text("please retire")
+        # Retired on its own page: nothing waits any more.
+        page.locator(".danger-zone button[type='submit']").click()
+        page.wait_for_url(re.compile(r"notice="))
+        expect(page.locator(".statusline a[href='/retirement-requests']")).to_have_count(0)
         # Unknown request id is a 404 problem page (not a crash).
         missing = page.request.post(
             f"{base}/retirement-requests/does-not-exist/reject",
@@ -739,10 +741,10 @@ def test_real_mcp_lifecycle_with_owner_grants_and_revocation(
         expect(card).to_contain_text("mcp-agent")
         expect(card).to_contain_text(LIFECYCLE)
         expect(card).to_contain_text("superseded by new API key")
-        expect(card).to_have_attribute("data-stale", "false")
+        expect(card).not_to_contain_text("Do you still want")
         page.on("dialog", lambda dialog: dialog.accept())
         card.locator("button[data-approve-request]").click()
-        page.wait_for_url(re.compile(r"/retirement-requests\?notice=retirement_approved"))
+        page.wait_for_url(re.compile(r"/retirement-requests\?notice=entry_retired"))
         expect(page.locator("#retirement-heading")).to_be_visible()
         assert hub.maintenance.get_retirement_request(request_id).status == "approved"
         assert hub.vault.get_entry(target_id).state == "retired"

@@ -82,28 +82,13 @@
 .request-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .request-card .meta-grid { grid-template-columns: minmax(8rem, 11rem) minmax(0, 1fr); }
 .request-card .meta-grid dd { white-space: pre-wrap; }
-.request-card > .hint { margin: 10px 0 0; }
-.request-stale { border-color: var(--warning); }
-.request-conflict { border-color: var(--danger-strong); box-shadow: 0 0 0 2px var(--tint-danger); }
-.request-actions {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
-  gap: 16px;
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
-}
-.request-form { gap: 8px; }
+.request-card > .hint, .request-card > .alert { margin: 12px 0 0; }
+.request-form { gap: 12px; margin-top: 14px; }
 .request-form .field { gap: 4px; }
 .request-form .field input { min-height: var(--tap); }
 .request-form .btn { align-self: flex-start; }
-.request-form .btn:disabled { border-color: var(--border); color: var(--muted); opacity: 0.65; }
 .wf-queue { display: flex; flex-direction: column; gap: 16px; }
 .wf-queue .card { margin: 0; }
-.conflict-card { border-color: var(--danger-strong); }
-.conflict-card .form-stack { flex: 1 1 18rem; }
-.conflict-card > .button-row { margin-top: 12px; }
-.pending-list { margin: 8px 0 12px; padding-left: 1.2rem; }
 .pending-list li + li { margin-top: 4px; }
 
 /* ---- offline Help --------------------------------------------------------- */

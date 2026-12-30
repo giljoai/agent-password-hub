@@ -1506,6 +1506,30 @@ class MaintenanceService:
             rows = db.query("SELECT * FROM retirement_requests ORDER BY created_at DESC")
         return [self._row_to_request(r) for r in rows]
 
+    def _require_eligible_requester(self, conn: Any, row: Any, entry_row: Any) -> None:
+        # Authorization before any revision detail: a token whose live
+        # access or grant was withdrawn cannot approve a pending request,
+        # and an out-of-scope entry stays hidden/generic.
+        try:
+            decision = self._authorize_entry_in_tx(
+                conn, row["token_id"], SCOPE_REQUEST_RETIREMENT, entry_row
+            )
+        except HubError as exc:
+            raise ConflictError(
+                "Requesting token is no longer eligible to request retirement",
+                details={"reason": exc.code},
+            ) from None
+        if not decision.in_scope:
+            raise ConflictError(
+                "Requesting token is no longer eligible to request retirement",
+                details={"reason": "NOT_FOUND"},
+            )
+        if not decision.non_owner_only:
+            raise ConflictError(
+                "Owner-only entries cannot be retired through an agent request",
+                details={"reason": ProtectedEntryError.code},
+            )
+
     def decide_retirement(
         self,
         request_id: str,
@@ -1513,6 +1537,7 @@ class MaintenanceService:
         approve: bool,
         decided_by: str = "owner",
         note: Any = None,
+        seen_revision: int | None = None,
     ) -> RetirementRequest:
         """Approve (retire the entry) or reject a pending request atomically.
 
@@ -1521,6 +1546,10 @@ class MaintenanceService:
         live and hold the request_retirement grant. A stale or otherwise
         ineligible approval raises ConflictError and mutates nothing (the
         request stays pending so the owner can reject it or it can be renewed).
+        With ``seen_revision`` the owner decides on the entry as the website
+        showed it, with what changed since the request. Then only that revision
+        counts, not the one of the request or the state of the token: the owner
+        can retire any entry. A request for a retired entry is only closed.
         Rejection is always allowed, including for stale requests and revoked
         tokens. All checks run inside one transaction so a concurrent edit,
         revocation or re-grant cannot slip between check and write.
@@ -1547,49 +1576,34 @@ class MaintenanceService:
             if entry_row is None:
                 raise NotFoundError("Entry not found")
             if approve:
-                if entry_row["state"] != "active":
-                    raise ConflictError(
-                        "Entry is no longer active; reject this request instead",
-                        details={"state": entry_row["state"]},
-                    )
-                # Authorization before any revision detail: a token whose live
-                # access or grant was withdrawn cannot approve a pending request,
-                # and an out-of-scope entry stays hidden/generic.
-                try:
-                    decision = self._authorize_entry_in_tx(
-                        conn, row["token_id"], SCOPE_REQUEST_RETIREMENT, entry_row
-                    )
-                except HubError as exc:
-                    raise ConflictError(
-                        "Requesting token is no longer eligible to request retirement",
-                        details={"reason": exc.code},
-                    ) from None
-                if not decision.in_scope:
-                    raise ConflictError(
-                        "Requesting token is no longer eligible to request retirement",
-                        details={"reason": "NOT_FOUND"},
-                    )
-                if not decision.non_owner_only:
-                    raise ConflictError(
-                        "Owner-only entries cannot be retired through an agent request",
-                        details={"reason": ProtectedEntryError.code},
-                    )
+                active = entry_row["state"] == "active"
+                if seen_revision is None:
+                    if not active:
+                        raise ConflictError(
+                            "Entry is no longer active; reject this request instead",
+                            details={"state": entry_row["state"]},
+                        )
+                    self._require_eligible_requester(conn, row, entry_row)
+                expected_revision = (
+                    int(row["entry_revision"]) if seen_revision is None else seen_revision
+                )
                 current_revision = int(entry_row["revision"])
-                if current_revision != int(row["entry_revision"]):
-                    raise revision_conflict(int(row["entry_revision"]), current_revision)
-                cur = conn.execute(
-                    "UPDATE entries SET state = 'retired', revision = revision + 1, "
-                    "updated_at = ? WHERE id = ? AND state = 'active' AND revision = ?",
-                    (now_iso, entry_row["id"], current_revision),
-                )
-                if cur.rowcount != 1:
-                    raise read_revision_conflict(conn, entry_row["id"], current_revision)
-                ActivityLog(db).record(
-                    "entry_retired",
-                    "ok",
-                    entry_id=entry_row["id"],
-                    entry_name=entry_row["name"],
-                )
+                if current_revision != expected_revision:
+                    raise revision_conflict(expected_revision, current_revision)
+                if active:
+                    cur = conn.execute(
+                        "UPDATE entries SET state = 'retired', revision = revision + 1, "
+                        "updated_at = ? WHERE id = ? AND state = 'active' AND revision = ?",
+                        (now_iso, entry_row["id"], current_revision),
+                    )
+                    if cur.rowcount != 1:
+                        raise read_revision_conflict(conn, entry_row["id"], current_revision)
+                    ActivityLog(db).record(
+                        "entry_retired",
+                        "ok",
+                        entry_id=entry_row["id"],
+                        entry_name=entry_row["name"],
+                    )
                 cur = conn.execute(
                     "UPDATE retirement_requests SET status = 'approved', decided_at = ?, "
                     "decided_by = ?, decision_note = ? WHERE id = ? AND status = 'pending'",

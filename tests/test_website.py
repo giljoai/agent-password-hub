@@ -240,6 +240,15 @@ def test_search_while_typing_looks_at_all_pages(
         expect(rows).to_have_count(41)
         search.fill("alpha")
         expect(rows).to_have_count(40)
+        # Words typed before the script is ready count too.
+        def slow_script(route: Any) -> None:
+            page.wait_for_timeout(300)
+            route.continue_()
+
+        page.route("**/static/app.js", slow_script)
+        page.goto(base + "/entries", wait_until="commit")
+        search.fill("zulu")
+        expect(rows).to_have_count(1)
         # A lock while the page is open leads to the sign-in page.
         context.clear_cookies()
         search.fill("zulu")
